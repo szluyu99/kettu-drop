@@ -77,6 +77,24 @@
         </div>
         <div id="setup-error" role="status" aria-live="polite"></div>
       </section>
+      <section id="files-panel" hidden aria-labelledby="files-title">
+        <div class="row-top">
+          <h2 id="files-title">目录直发</h2>
+          <button id="cancel-files">取消</button>
+        </div>
+        <p class="foot">从授权目录直接读取，适合大文件。手机仅可下载确认分享的文件。</p>
+        <div class="row-top">
+          <b id="files-path"></b>
+          <button id="files-parent" hidden>上一级</button>
+        </div>
+        <div id="file-list" aria-label="可用文件"></div>
+        <div class="row-top">
+          <button id="files-first" hidden>首页</button>
+          <button id="files-more" hidden>下一页</button>
+          <span id="files-info" role="status"></span>
+          <button class="primary" id="files-send" disabled>生成下载码</button>
+        </div>
+      </section>
       <section id="hero" class="hero" hidden>
         <div class="qr"><img id="qr" hidden alt="扫码传输" /><span id="empty">正在连接…</span></div>
         <article>
@@ -86,9 +104,11 @@
           <progress hidden max="100"></progress>
           <div id="speed"></div>
           <div id="note" role="status"></div>
+          <div id="rates" hidden></div>
           <div id="actions">
             <button id="up" hidden>继续收件</button
             ><button class="primary" id="down">发送至手机</button>
+            <button id="direct" hidden>目录直发</button>
             <button id="configured" hidden>发送已指定文件</button>
             <input type="file" id="picker" hidden />
           </div>

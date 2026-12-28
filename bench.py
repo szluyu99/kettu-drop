@@ -61,11 +61,13 @@ def digest(data):
 
 
 key = digest(block(0))
+upload = uuid.uuid4().hex
 
 
 def headers(pos, data):
     check = {'X-CRC': str(zlib.crc32(data))} if legacy else {'X-File': key,'X-SHA256': digest(data)}
     return {'X-Name':name,'X-Size':str(size),'X-Offset':str(pos),
+            'X-Upload':upload,'X-Base':'0','X-Revision':str(status.get('revision',0)),
             'Content-Type':'application/octet-stream',**check}
 
 

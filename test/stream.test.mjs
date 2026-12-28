@@ -5,7 +5,7 @@ import vm from 'node:vm'
 import { createHash } from 'node:crypto'
 
 test('slow, independently padded body fragments preserve every byte', async () => {
-  const source = readFileSync('controller.js', 'utf8')
+  const source = readFileSync('sh.kettu/main.js', 'utf8')
   const context = vm.createContext({
     kettu: {
       on() {},
@@ -61,4 +61,72 @@ test('background worker produces the same digest and transfers the original byte
   assert.equal(reply.id, 37)
   assert.equal(reply.hash, createHash('sha256').update(raw).digest('base64'))
   assert.ok(Buffer.from(reply.body).equals(raw))
+})
+
+function prefixTest(mode) {
+  const src =
+    readFileSync('vendor/sha256.js', 'utf8') + '\n' + readFileSync('hash-worker.js', 'utf8')
+  const ctx = {
+    URL,
+    Blob,
+    setTimeout,
+    clearTimeout,
+    navigator: { hardwareConcurrency: 8 },
+    document: { getElementById: () => ({ textContent: src }) },
+  }
+  let count = 0,
+    released = 0
+  ctx.Worker = class {
+    constructor() {
+      count++
+      this.scope = vm.createContext({
+        performance,
+        btoa,
+        self: { postMessage: (data) => this.onmessage({ data }) },
+      })
+      vm.runInContext(src, this.scope)
+    }
+    postMessage(data) {
+      if (mode === 'fail') return queueMicrotask(() => this.onerror())
+      return this.scope.self.onmessage({ data })
+    }
+    terminate() {
+      released++
+    }
+  }
+  vm.createContext(ctx)
+  vm.runInContext(readFileSync('resume.js', 'utf8'), ctx)
+  const bytes = Buffer.alloc(20 * 64 + 13)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 239
+  const digest = (b) => createHash('sha256').update(b).digest('base64')
+  const checks = []
+  for (let i = 0; i < bytes.length; i += 64) checks.push(digest(bytes.subarray(i, i + 64)))
+  const meta = { offset: bytes.length, chunk: 64, checks }
+  let reads = 0
+  const fallback = async (blob) => {
+    reads++
+    return { hash: digest(Buffer.from(await blob.arrayBuffer())) }
+  }
+  const run = () => ctx.verifyPrefix(new Blob([bytes]), meta, fallback, () => {})
+  return { run, bytes, meta, counts: () => [count, released, reads] }
+}
+test('parallel prefix verifies short tails and catches corruption in each lane', async () => {
+  const { run, bytes, counts } = prefixTest()
+  await run()
+  assert.deepEqual(counts(), [3, 3, 0])
+  for (const at of [0, 640, bytes.length - 1]) {
+    bytes[at] ^= 1
+    await assert.rejects(run, /内容不匹配/)
+    bytes[at] ^= 1
+  }
+  assert.deepEqual(counts(), [12, 12, 0])
+})
+test('failed workers trigger a full sequential check and invalid offsets are rejected', async () => {
+  const { run, meta, counts, bytes } = prefixTest('fail')
+  await run()
+  assert.deepEqual(counts(), [3, 3, 21])
+  bytes[1] ^= 1
+  await assert.rejects(run, /内容不匹配/)
+  meta.offset = 34
+  await assert.rejects(run, /进度异常/)
 })

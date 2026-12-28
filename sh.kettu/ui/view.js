@@ -171,7 +171,103 @@ $('apply').onclick = () => {
   $('apply').textContent = '检查中…'
   kettu.postMessage({ action: 'apply', grant: current.grant, subdir: current.grant ? subdir : '' })
 }
+let page = null,
+  chosen = -1
+function fileAction(action, index) {
+  $('files-info').textContent = '读取中…'
+  $('files-send').disabled = true
+  kettu.postMessage({ action, token: page?.token, index })
+}
+function closeFiles() {
+  if ($('files-panel').hidden) return
+  $('files-panel').hidden = true
+  $('file-list').replaceChildren()
+  $('hero').hidden = !$('setup').hidden
+  page = null
+  chosen = -1
+  send('closeFiles')
+}
+$('direct').onclick = () => {
+  $('files-panel').hidden = false
+  $('hero').hidden = true
+  $('files-path').textContent = current.folder
+  $('files-parent').hidden = $('files-first').hidden = $('files-more').hidden = true
+  fileAction('listFiles')
+}
+$('cancel-files').onclick = closeFiles
+$('files-parent').onclick = () => fileAction('parent')
+$('files-first').onclick = () => fileAction('listFiles')
+$('files-more').onclick = () => fileAction('moreFiles')
+$('files-send').onclick = () => {
+  if (chosen >= 0) fileAction('chooseFile', chosen)
+}
+function displayFiles(m) {
+  if ($('files-panel').hidden) return
+  const list = $('file-list')
+  list.replaceChildren()
+  page = m
+  chosen = -1
+  $('files-send').disabled = true
+  $('files-parent').hidden = !m.dir
+  $('files-more').hidden = !m.next
+  $('files-first').hidden = !m.paged && !m.error
+  $('files-info').textContent = m.error || (m.entries.length ? '选择文件' : '暂无可发送文件')
+  if (m.error) return
+  $('files-path').textContent = current.grant + (m.dir ? '/' + m.dir : '')
+  m.entries.forEach(({ name, kind, size: bytes }, index) => {
+    const folder = kind === 'folder'
+    const row = document.createElement('button')
+    const title = document.createElement('span')
+    const hint = document.createElement('span')
+    title.textContent = name
+    hint.textContent = folder ? '文件夹 ›' : size(bytes)
+    row.append(title, hint)
+    if (!folder) row.setAttribute('aria-pressed', 'false')
+    row.onclick = () => {
+      if (folder) return fileAction('chooseFile', index)
+      if (chosen >= 0) list.children[chosen].setAttribute('aria-pressed', 'false')
+      chosen = index
+      row.setAttribute('aria-pressed', 'true')
+      $('files-send').disabled = false
+      $('files-info').textContent = name
+    }
+    list.append(row)
+  })
+  list.scrollTop = 0
+}
+
+function renderMeter(m, active) {
+  const done = !!m.saved
+  const progress = document.querySelector('progress')
+  progress.hidden = !active
+  if (active) progress.value = (100 * m.offset) / m.size
+  const rate = m.start
+    ? ((m.offset - (m.base || 0)) * 1000) / Math.max(1, (m.ended || Date.now()) - m.start)
+    : 0
+  $('speed').textContent = active
+    ? size(m.offset) +
+      (rate > 0
+        ? ' · ' + size(rate) + '/s · 约 ' + Math.ceil((m.size - m.offset) / rate) + ' 秒'
+        : ' · 可继续传输')
+    : done && rate
+      ? '平均 ' + size(rate) + '/s'
+      : ''
+}
+
 function display(m) {
+  if (m.progress) {
+    const update = m.progress
+    if (!current?.on || current.saved || current.displayId !== update.displayId) return
+    if (current.mode === 'down' && !current.reading && update.start === current.start) return
+    const active = current.mode === 'down' ? current.reading : current.size > 0
+    Object.assign(current, update)
+    if (active) return renderMeter(current, true)
+    m = current
+  }
+  if (m.picker) {
+    displayFiles(m.picker)
+    return
+  }
   if (m.folders) {
     if (listedGrant === m.grant && current?.grant === m.grant) fillFolders(m.folders)
     return
@@ -188,6 +284,8 @@ function display(m) {
   if (!current || m.grant !== current.grant || m.subdir !== current.subdir) listedGrant = ''
   if ((m.mode === 'down' && current?.mode !== 'down') || (!m.on && current?.on)) manualSetup = false
   if (current && !current.grant && m.grant && !m.on && !m.setupIssue) manualSetup = true
+  const resetFiles =
+    current && (m.grant !== current.grant || m.url !== current.url || current.on !== m.on)
   current = m
   const done = !!m.saved,
     share = m.mode === 'down',
@@ -201,6 +299,9 @@ function display(m) {
     : '服务未开启'
   $('stop').hidden = !live
   showSetup(m, active)
+  if (resetFiles || active || !$('setup').hidden) closeFiles()
+  if (!$('files-panel').hidden) $('hero').hidden = true
+  $('direct').hidden = !!active || !m.grant
   if (!active) {
     clearTimeout(reset)
     confirming = false
@@ -221,34 +322,38 @@ function display(m) {
   $('detail').textContent = m.name
     ? (m.saved || m.name) + ' · ' + size(m.size)
     : '手机与 Mac 需连接同一局域网'
-  const progress = document.querySelector('progress')
-  progress.hidden = !active
-  if (active) progress.value = (100 * m.offset) / m.size
-  const rate = m.start
-    ? ((m.offset - (m.base || 0)) * 1000) / Math.max(1, (m.ended || Date.now()) - m.start)
-    : 0
-  $('speed').textContent = active
-    ? size(m.offset) +
-      (rate > 0
-        ? ' · ' + size(rate) + '/s · 约 ' + Math.ceil((m.size - m.offset) / rate) + ' 秒'
-        : ' · 可继续传输')
-    : done && rate
-      ? '平均 ' + size(rate) + '/s'
-      : ''
-  const measurement = m.speed
-    ? '手机 → 插件 ' + size(m.speed.net) + '/s · 插件写盘 ' + size(m.speed.disk) + '/s'
-    : ''
+  renderMeter(m, active)
+  $('rates').hidden = !m.speed || !!active || done
+  if (m.speed)
+    $('rates').textContent = [
+      ['网络接收', m.speed.net],
+      ['手机校验', m.speed.phone],
+      ['Mac 校验', m.speed.mac],
+      ['磁盘写入', m.speed.disk],
+    ]
+      .filter(([, rate]) => rate > 0)
+      .map(([label, rate]) => label + '　' + size(rate) + '/s')
+      .join('\n')
+  if (done && m.timing) {
+    $('rates').hidden = false
+    $('rates').textContent =
+      '每块平均 · 校验 ' +
+      m.timing.hash.toFixed(1) +
+      ' ms · 写入 ' +
+      m.timing.write.toFixed(1) +
+      ' ms'
+  }
   $('note').textContent = done
     ? m.warning || m.zip || '分块校验通过'
     : share
       ? m.picked
         ? '保持页面打开 · 支持重复下载'
-        : '仅共享所选文件'
+        : m.direct
+          ? '目录直发 · 仅共享所选文件'
+          : '仅共享所选文件'
       : active
         ? '分块校验 · 断点续传'
-        : live
-          ? measurement
-          : ''
+        : ''
   $('note').classList.toggle('warning', !!m.warning)
   $('down').hidden = !!active
   $('browse').disabled = !m.folder
@@ -309,6 +414,7 @@ function renderHistory(items) {
   }
 }
 window.addEventListener('pagehide', () => {
+  if (!$('files-panel').hidden) send('closeFiles')
   if (picked) kettu.postMessage({ action: 'leave', id: picked.id })
 })
 kettu.onMessage(display)

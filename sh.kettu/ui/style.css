@@ -429,3 +429,71 @@ header {
     margin-top: 16px;
   }
 }
+
+#rates {
+  white-space: pre-line;
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+  margin: 9px 0;
+  font-size: 13px;
+}
+#files-panel {
+  padding: clamp(14px, 3vw, 26px);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  margin-top: 18px;
+}
+.row-top,
+#file-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.row-top {
+  flex-wrap: wrap;
+}
+#files-path,
+#files-info {
+  flex: 1 1 110px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+#files-info {
+  color: var(--sub);
+}
+#file-list {
+  margin: 12px 0;
+  max-height: min(46vh, 360px);
+  overflow-y: auto;
+  border-radius: 12px;
+}
+#file-list button {
+  width: 100%;
+  border-radius: 0;
+  text-align: left;
+  padding: 12px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--line);
+}
+#file-list button span:first-child {
+  overflow-wrap: anywhere;
+}
+#file-list button span:last-child {
+  color: var(--sub);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+#file-list button[aria-pressed='true'],
+#file-list button:hover {
+  border-color: var(--a);
+  border-radius: 8px;
+  color: var(--a);
+}
+#file-list button[aria-pressed='true'] {
+  box-shadow: inset 4px 0 var(--a);
+}
+#file-list button:focus-visible {
+  outline-offset: -3px;
+}

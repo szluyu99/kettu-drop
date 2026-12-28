@@ -14,10 +14,10 @@ The default branch now contains the plugin edition. Its first public version is 
 
 ## Transfer files
 
-- **Phone to Mac** — Choose a file up to 8 GiB. Keep the browser in the foreground until the Mac confirms the save. Existing files are preserved with a numbered filename. For interrupted uploads, open the same link and select the original file. The browser verifies the received portion before resuming.
-- **Mac to phone** — Select **发送至手机**, pick a file, keep the panel open and scan the new code. For larger files, preselect a file in the plugin settings and use the button with its name. Only the selected file is shared. Repeated downloads and HTTP byte ranges are supported.
+- **Phone to Mac** — Choose a file up to 8 GiB. Keep the browser in the foreground until the Mac confirms the save. Existing files are preserved with a numbered filename. One page at a time can upload. To resume in a different tab, close the original page, wait about eight seconds, open the same link and select the original file. The browser verifies the received portion in parallel when supported, with sequential verification as a fallback.
+- **Mac to phone** — Select **发送至手机**, pick a file, keep the panel open and scan the new code. For large files, use **目录直发** to browse the authorized folder on the Mac, select a file and generate a download code. This streams the file directly from Kettu without passing file bytes through the panel. The phone cannot browse the folder. Only the selected file is shared. Repeated downloads and HTTP byte ranges are supported.
 - **Settings** — Select or create a subfolder inside the authorized folder. To change the parent folder or LAN permission, use the plugin page. Finder actions and clearing recent history leave your files in place.
-- **Diagnostics** — The speed test sends about 10 MiB of generated data over the LAN and measures sustained writes to a temporary file. Incoming ZIP files are checked for directory structure only.
+- **Diagnostics** — The speed test sends about 10 MiB of generated data over the LAN and measures network receive, both endpoints’ SHA-256 verification and sustained writes to a temporary file. The per-block round trip includes processing on the Mac. Incoming ZIP files are checked for directory structure only.
 - **Stop** — Idle upload codes and download links last one hour. Uploads have two hours from the first block to finish, followed by a 90-second confirmation window. Closing the service discards incomplete uploads. Quitting or reloading Kettu ends the session.
 
 ## Privacy and permissions
@@ -38,6 +38,6 @@ npm test
 npm run package
 ```
 
-Edit controller.js, phone.html, hash-worker.js and sh.kettu/ui. The build embeds the phone page and a readable SHA-256 browser fallback in sh.kettu/main.js. Packaging writes the installable ZIP and checksum to dist. To benchmark a fresh upload session, run `python3 bench.py 64 --inbox "/path/to/receiving/folder"` and provide the temporary URL on standard input. It generates test bytes and removes the verified test file.
+Edit controller.js (event routing), src/ (transfer and session logic), phone.html, hash-worker.js, resume.js and sh.kettu/ui. The build embeds the phone page and a readable SHA-256 browser fallback in sh.kettu/main.js. Packaging writes the installable ZIP and checksum to dist. To benchmark a fresh upload session, run `python3 bench.py 64 --inbox "/path/to/receiving/folder"` and provide the temporary URL on standard input. It generates test bytes and removes the verified test file.
 
 Third-party code and licenses are listed in THIRD_PARTY_NOTICES.txt.

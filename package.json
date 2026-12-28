@@ -1,10 +1,10 @@
 {
   "name": "kettu-drop",
-  "version": "0.2.2",
+  "version": "0.2.4",
   "private": true,
   "scripts": {
     "build": "node pack.cjs",
-    "check": "node --check controller.js && node --check hash-worker.js && node --check sh.kettu/ui/view.js && node --check sh.kettu/main.js && node test/qr.cjs && node pack.cjs --check",
+    "check": "node --check controller.js && node --check hash-worker.js && node --check resume.js && node --check sh.kettu/ui/view.js && node --check sh.kettu/main.js && node test/qr.cjs && node pack.cjs --check",
     "test": "node --test test/*.test.mjs",
     "package": "sh scripts/package.sh"
   },

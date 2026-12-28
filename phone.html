@@ -72,7 +72,10 @@
       margin: 12px 0 4px;
       font-size: 14px;
     }
-    #result {
+    #result,
+    #resume-info,
+    #timing {
+      white-space: pre-line;
       font-size: 13px;
       color: #42736c;
       font-variant-numeric: tabular-nums;
@@ -92,6 +95,11 @@
     <p id="hint">传输时保持页面在前台。中断后选择原文件可续传。</p>
     <button id="probe" hidden>测速 · 约 10 MiB</button>
     <div id="result" role="status"></div>
+    <div id="resume-info"></div>
+    <details id="timing" hidden>
+      <summary>分块耗时</summary>
+      <div id="times"></div>
+    </details>
   </main>
   <!-- digest -->
   <script>
@@ -134,7 +142,15 @@
       result = $('#result')
     function report(test) {
       if (!test) return
-      result.textContent = '手机 → 插件 ' + mb(test.net) + '/s · 插件写盘 ' + mb(test.disk) + '/s'
+      result.textContent = [
+        ['网络接收', test.net],
+        ['手机校验', test.phone],
+        ['Mac 校验', test.mac],
+        ['写入磁盘', test.disk],
+      ]
+        .filter(([, rate]) => rate > 0)
+        .map(([label, rate]) => label + '　' + mb(rate) + '/s')
+        .join('\n')
     }
     async function measure() {
       btn.disabled = probeButton.disabled = true
@@ -153,8 +169,13 @@
         }
         await Promise.all([stream(), stream(), stream()])
         const net = Math.round((3000 * rounds * chunk) / Math.max(1, performance.now() - start))
-        result.textContent = '正在测试收件目录写入…'
-        report(await call('disk', { 'X-Rate': String(net) }, sample))
+        result.textContent = '正在测量校验速度…'
+        await blockDigest(bytes)
+        const since = performance.now()
+        for (let i = 0; i < 8; i++) await blockDigest(bytes)
+        const phone = Math.round((8000 * chunk) / Math.max(1, performance.now() - since))
+        result.textContent = '正在测量 Mac 校验与写入速度…'
+        report(await call('disk', { 'X-Rate': String(net), 'X-Phone-Rate': String(phone) }, sample))
       } catch (e) {
         result.textContent = '测速未完成 · ' + e.message
       } finally {
@@ -233,12 +254,23 @@
       }
     }
     async function transfer(file, s, progress, ready, read) {
+      const uploadId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+        b.toString(16).padStart(2, '0'),
+      ).join('')
       const partAt = (pos) => file.slice(pos, pos + s.chunk)
-      // Check the acknowledged prefix again before any data is appended.
-      for (let i = 0; i < s.checks.length; i++) {
-        if (i % 8 === 0) info.textContent = '核对已传部分 ' + (i + 1) + ' / ' + s.checks.length
-        if ((await read(partAt(i * s.chunk))).hash !== s.checks[i])
-          throw Error('内容不匹配，请选择原文件')
+      const verifyStart = performance.now()
+      await verifyPrefix(file, s, read, (n, total) => {
+        info.textContent = '续传校验 · ' + Math.floor((100 * n) / total) + '%'
+      })
+      if (s.checks.length) {
+        const elapsed = performance.now() - verifyStart
+        $('#resume-info').textContent =
+          '已校验 ' +
+          mb(s.offset) +
+          ' · ' +
+          (elapsed < 1000
+            ? Math.max(1, Math.round(elapsed)) + ' ms'
+            : (elapsed / 1000).toFixed(1) + ' 秒')
       }
       ready()
       let first = s.offset === 0 ? await read(partAt(0)) : null
@@ -248,15 +280,21 @@
       let width = 3,
         good = 0,
         stopped = false
+      let checksumMs = 0,
+        roundTripMs = 0,
+        replies = 0
       const jobs = new Set()
       async function send(pos) {
         const part = partAt(pos)
-        const { body, hash } = pos === 0 && first ? first : await read(part)
+        const { body, hash, elapsed } = pos === 0 && first ? first : await read(part)
         if (!pos) first = null
         const headers = {
           'Content-Type': 'application/octet-stream',
           'X-Name': encodeURIComponent(file.name),
           'X-Size': String(file.size),
+          'X-Upload': uploadId,
+          'X-Base': String(s.offset),
+          'X-Revision': String(s.revision),
           'X-Offset': String(pos),
           'X-SHA256': hash,
           'X-File': key,
@@ -269,7 +307,12 @@
         })
         for (let i = 0; !stopped; i++) {
           try {
+            const sent = performance.now()
             const a = await call('part', headers, payload)
+            roundTripMs += performance.now() - sent
+            checksumMs += elapsed
+            replies++
+            if (a.done) a.client = { hash: checksumMs / replies, roundTrip: roundTripMs / replies }
             if (a.offset < pos + part.size || a.offset > file.size) throw Error('确认位置有误')
             if (i === 0 && ++good >= 3) {
               width = Math.min(4, width + 1)
@@ -314,13 +357,28 @@
       title.textContent = s.saved
       info.textContent = '已保存到 Mac 收件目录'
       hint.textContent = s.warning || '传输完成，可关闭页面。'
+      if (s.timing) {
+        $('#timing').hidden = false
+        $('#times').textContent =
+          [
+            ['手机校验', s.client?.hash],
+            ['请求往返', s.client?.roundTrip],
+            ['Mac 校验', s.timing.hash],
+            ['写入磁盘', s.timing.write],
+          ]
+            .filter(([, n]) => Number.isFinite(n))
+            .map(([label, n]) => label + '　' + n.toFixed(1) + ' ms')
+            .join('\n') + '\n每块平均耗时，往返已含 Mac 处理时间。'
+      }
       probeButton.hidden = true
       return true
     }
     async function run(f) {
       btn.disabled = true
       try {
-        const s = await call('status')
+        $('#resume-info').textContent = ''
+        const s = await call(f ? 'resume' : 'status')
+        if (f && s.done) throw Error('此收件码已使用，请重新扫码')
         if (done(s)) return
         if (s.download) {
           $('h1').textContent = '从 Mac 下载'

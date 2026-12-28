@@ -1,0 +1,11 @@
+.DS_Store
+/build/
+/dist/
+/local-plugin/
+/node_modules/
+/.vendor/
+/AGENTS.md
+*.log
+*.part
+*.dmg
+__pycache__/

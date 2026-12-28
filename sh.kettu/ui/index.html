@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="stylesheet" href="./style.css" />
+    <title>Kettu Drop</title>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand">
+          <svg viewBox="0 0 40 40" width="36" height="36">
+            <rect x="0" y="0" width="40" height="40" rx="12" fill="#097b65" />
+            <path
+              stroke="white"
+              fill="none"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+              stroke-width="2.5"
+              d="M13 28V10l-5 5m5-5 5 5m9-3v18l5-5m-5 5-5-5"
+            /></svg
+          >Kettu Drop
+        </div>
+        <button id="folder">打开收件夹 ↗</button>
+      </header>
+      <div class="service">
+        <div class="activity" role="status">
+          <span id="light"></span>
+          <div>
+            <b id="service">正在开启…</b>
+            <div id="expiry"></div>
+          </div>
+        </div>
+        <button id="stop" hidden>关闭服务</button
+        ><button id="start" class="primary" hidden>开启服务</button>
+      </div>
+      <section class="hero">
+        <div class="qr"><img alt="用手机相机扫码" hidden /><span id="empty">正在连接…</span></div>
+        <article>
+          <small id="tag">局域网直传</small>
+          <h1 id="title">扫码发送到 Mac</h1>
+          <div id="detail">手机用浏览器打开即可，无需安装应用。</div>
+          <progress hidden max="100"></progress>
+          <div id="note" role="status"></div>
+          <div id="actions">
+            <button id="receive" hidden class="primary">开启收件</button
+            ><button id="send">选择文件发到手机</button>
+          </div>
+          <details hidden>
+            <summary>查看上传链接</summary>
+            <input readonly aria-label="临时链接" />
+          </details>
+        </article>
+      </section>
+      <div id="error" role="alert"></div>
+      <div class="foot">
+        文件存入「下载 / Kettu Drop」 · HTTP 未加密，仅限可信网络。请勿转发二维码。
+      </div>
+      <div class="heading">
+        <h2>最近收件</h2>
+        <button id="clear" hidden>清空记录</button>
+      </div>
+      <div id="history"></div>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

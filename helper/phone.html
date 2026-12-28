@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kettu Drop</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #eef5f3;
+      color: #123b39;
+      font: 16px/1.6 system-ui;
+      padding: 8vh 5vw;
+    }
+    main {
+      max-width: 440px;
+      margin: auto;
+      padding: 26px;
+      background: white;
+      border-radius: 24px;
+      box-shadow: 0 14px 40px #09372f0d;
+    }
+    small {
+      color: #42736c;
+    }
+    h1 {
+      font-size: 26px;
+      margin: 6px 0 16px;
+    }
+    p {
+      overflow-wrap: anywhere;
+      margin: 12px 0;
+    }
+    progress,
+    button {
+      display: block;
+      width: 100%;
+      accent-color: #08786b;
+    }
+    button {
+      font: inherit;
+      font-weight: 600;
+      border: none;
+      background: #08786b;
+      color: white;
+      border-radius: 14px;
+      padding: 14px;
+      margin: 20px 0 14px;
+    }
+    button:disabled {
+      opacity: 0.72;
+    }
+    #info {
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    #hint {
+      font-size: 14px;
+      color: #496461;
+    }
+  </style>
+  <main>
+    <small>KETTU DROP　 /　局域网直传</small>
+    <h1>发送到 Mac</h1>
+    <p id="name">64 MiB 分块续传 · 最大 8 GiB</p>
+    <progress value="0" max="100"></progress>
+    <p id="info" role="status">正在连接 Mac…</p>
+    <input type="file" hidden /><button disabled>选择文件并发送</button>
+    <p id="hint">
+      传输时请保持页面在前台。短暂断网会自动重试，重新打开页面后选择同一文件即可继续。
+    </p>
+  </main>
+  <script>
+    const $ = (q) => document.querySelector(q),
+      btn = $('button'),
+      input = $('input'),
+      bar = $('progress'),
+      info = $('#info'),
+      title = $('#name'),
+      hint = $('#hint')
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const table = Array.from({ length: 256 }, (_, i) => {
+      for (let b = 0; b < 8; b++) i = (i >>> 1) ^ (i & 1 ? 0xedb88320 : 0)
+      return i >>> 0
+    })
+    async function crc(blob) {
+      let c = -1
+      for (let pos = 0; pos < blob.size; pos += 4194304) {
+        const buf = new Uint8Array(await blob.slice(pos, pos + 4194304).arrayBuffer())
+        for (let i = 0; i < buf.length; i++) c = table[(c ^ buf[i]) & 255] ^ (c >>> 8)
+      }
+      return (c ^ -1) >>> 0
+    }
+    const mb = (n) => (n / 1048576).toFixed(1) + ' MiB'
+    function display(n, total) {
+      bar.value = (100 * n) / total
+      info.textContent =
+        'Mac 已接收 ' + mb(n) + ' / ' + mb(total) + ' · ' + Math.floor(bar.value) + '%'
+    }
+    function sendChunk(headers, body, progress) {
+      return new Promise((resolve, reject) => {
+        const x = new XMLHttpRequest()
+        x.open('POST', location.pathname)
+        x.setRequestHeader('X-Step', 'chunk')
+        for (const [key, value] of Object.entries(headers)) x.setRequestHeader(key, value)
+        let timer
+        function reset() {
+          clearTimeout(timer)
+          timer = setTimeout(() => x.abort(), 120000)
+        }
+        x.upload.onprogress = (e) => {
+          reset()
+          progress(e.loaded)
+        }
+        x.onload = () => {
+          clearTimeout(timer)
+          resolve({
+            status: x.status,
+            ok: x.status === 200,
+            json: async () => JSON.parse(x.responseText),
+          })
+        }
+        x.onerror =
+          x.onabort =
+          x.ontimeout =
+            () => {
+              clearTimeout(timer)
+              reject(Error('中断'))
+            }
+        reset()
+        x.send(body)
+      })
+    }
+    async function request(step, headers = {}, body = null, progress = null) {
+      for (let attempt = 0; ; attempt++) {
+        const ctrl = new AbortController(),
+          timer = setTimeout(() => ctrl.abort(), 60000)
+        try {
+          const res = body
+            ? await sendChunk(headers, body, progress)
+            : await fetch(location.pathname, {
+                method: 'POST',
+                headers: { 'X-Step': step, ...headers },
+                body,
+                signal: ctrl.signal,
+                cache: 'no-store',
+              })
+          const json = await res.json()
+          if (res.ok) return json
+          if (![408, 422, 500, 502, 503, 504].includes(res.status))
+            throw Object.assign(new Error(json), { stop: true })
+        } catch (e) {
+          if (e.stop) throw e
+        } finally {
+          clearTimeout(timer)
+        }
+        if (attempt >= 18) throw Error('暂时连不上 Mac，请恢复网络后点击重试')
+        const sec = Math.min(10, 2 ** attempt)
+        info.textContent = '连接中断，' + sec + ' 秒后自动重试 · 已确认的分块会保留'
+        await wait(sec * 1000)
+      }
+    }
+    let file = null
+    function complete(st) {
+      title.textContent = st.done
+      bar.value = 100
+      info.textContent = '已保存到 Mac 的「下载 / Kettu Drop」'
+      btn.textContent = '传输完成'
+      btn.disabled = true
+      hint.textContent = st.note || '已核对每一块的校验值，可以关闭页面。'
+    }
+    async function run() {
+      btn.disabled = true
+      btn.textContent = '正在连接…'
+      try {
+        const s = await request('status')
+        if (s.download) {
+          document.querySelector('h1').textContent = '从 Mac 下载'
+          title.textContent = s.name
+          info.textContent = mb(s.size)
+          bar.hidden = true
+          bar.style.display = 'none'
+          btn.textContent = '下载到手机'
+          btn.disabled = false
+          btn.onclick = () => location.assign(location.pathname + '/file')
+          hint.textContent = '链接仅可下载这个文件。请在受信任的局域网中使用。'
+          return
+        }
+        if (s.done) return complete(s)
+        const C = s.chunk,
+          offset = s.checks.length
+        if (s.name) {
+          title.textContent = s.name
+          display(Math.min(s.size, offset * C), s.size)
+          hint.textContent =
+            '请保持页面在前台。断网后会自动重试，重新打开时请选原文件。进度保留至 ' +
+            new Date(s.until * 1000).toLocaleString('zh-CN', { hour12: false })
+        } else
+          info.textContent =
+            '已连接 · 请于 ' +
+            new Date(s.until * 1000).toLocaleTimeString('zh-CN', { hour12: false }) +
+            ' 前开始上传'
+        if (!file) {
+          btn.disabled = false
+          btn.textContent = s.name ? '选择原文件继续' : '选择文件并发送'
+          return
+        }
+        if (!file.size || file.size > 8589934592) throw Error('请选择 8 GiB 以内的非空文件')
+        if (s.name && (s.name !== file.name || s.size !== file.size))
+          throw Error('名称或大小不同，请重新选择原文件')
+        title.textContent = file.name
+        const h = { 'X-Name': encodeURIComponent(file.name), 'X-Size': String(file.size) }
+        const count = Math.ceil(file.size / C)
+        btn.textContent = '正在发送…'
+        for (let i = 0; i < count; i++) {
+          info.textContent =
+            (i < offset ? '正在核对已传部分 ' : '正在准备分块 ') + (i + 1) + ' / ' + count
+          const buf = file.slice(i * C, (i + 1) * C),
+            sum = await crc(buf)
+          if (i < offset) {
+            info.textContent = '正在核对已传部分 ' + (i + 1) + ' / ' + offset
+            if (sum !== s.checks[i]) throw Error('文件内容不匹配，请选择原文件')
+            continue
+          }
+          await request(
+            'chunk',
+            { ...h, 'X-Index': String(i), 'X-CRC': String(sum) },
+            buf,
+            (loaded) => {
+              bar.value = (100 * (i * C + loaded)) / file.size
+              info.textContent =
+                '第 ' +
+                (i + 1) +
+                ' / ' +
+                count +
+                ' 块 · ' +
+                (loaded >= buf.size ? '等待 Mac 确认' : '正在发送 ' + mb(loaded)) +
+                ' · ' +
+                Math.floor(bar.value) +
+                '%'
+            },
+          )
+          display(Math.min((i + 1) * C, file.size), file.size)
+        }
+        info.textContent = '正在确认保存…'
+        complete(await request('finish', { ...h, 'X-Index': String(count) }))
+      } catch (e) {
+        info.textContent = e.message
+        btn.disabled = false
+        btn.textContent = '重新选择文件并重试'
+        file = null
+      }
+    }
+    btn.onclick = () => input.click()
+    input.onchange = () => {
+      if (input.files.length) {
+        file = input.files[0]
+        input.value = ''
+        run()
+      }
+    }
+    run()
+  </script>
+</html>

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "kettu-drop",
+  "displayName": "Kettu Drop",
+  "version": "0.2.0",
+  "description": "扫码在手机与 Mac 间传文件，支持断点续传。",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "api": 1,
+      "title": "Kettu Drop",
+      "script": "./sh.kettu/main.js",
+      "permissions": ["process.run", "system.notify"],
+      "views": [
+        {
+          "id": "drop",
+          "kind": "custom",
+          "title": "Kettu Drop",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "recent",
+          "pane": true
+        },
+        {
+          "id": "recent",
+          "kind": "list",
+          "title": {
+            "zh-CN": "最近收件",
+            "en": "Received files"
+          }
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "drop",
+          "title": "Kettu Drop",
+          "view": "drop",
+          "icon": "folder"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": {
+            "zh-CN": "打开 Kettu Drop 扫码传文件",
+            "en": "Open Kettu Drop"
+          },
+          "icon": "folder"
+        }
+      ]
+    }
+  }
+}

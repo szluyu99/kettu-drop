@@ -1,0 +1,14 @@
+{
+  "name": "kettu-drop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc -p jsconfig.json && tsc -p ui-check.json",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@kettuai/plugin-api": "file:.vendor/Kettu-b72a0ba6428f646149afeeb6341175d8a4e7a7e1/packages/plugin-api",
+    "typescript": "5.9.3",
+    "prettier": "3.5.3"
+  }
+}

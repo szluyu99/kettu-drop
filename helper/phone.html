@@ -51,6 +51,12 @@
     button:disabled {
       opacity: 0.72;
     }
+    #speed {
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+      color: #08786b;
+      font-weight: 600;
+    }
     #info {
       font-size: 14px;
       font-variant-numeric: tabular-nums;
@@ -63,9 +69,10 @@
   <main>
     <small>KETTU DROP　 /　局域网直传</small>
     <h1>发送到 Mac</h1>
-    <p id="name">64 MiB 分块续传 · 最大 8 GiB</p>
+    <p id="name">自动分块续传 · 最大 8 GiB</p>
     <progress value="0" max="100"></progress>
     <p id="info" role="status">正在连接 Mac…</p>
+    <div id="speed"></div>
     <input type="file" hidden /><button disabled>选择文件并发送</button>
     <p id="hint">
       传输时请保持页面在前台。短暂断网会自动重试，重新打开页面后选择同一文件即可继续。
@@ -80,17 +87,176 @@
       title = $('#name'),
       hint = $('#hint')
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-    const table = Array.from({ length: 256 }, (_, i) => {
-      for (let b = 0; b < 8; b++) i = (i >>> 1) ^ (i & 1 ? 0xedb88320 : 0)
-      return i >>> 0
-    })
+    // IEEE CRC32, slicing-by-8. Each table advances by one more byte.
+    const table = new Uint32Array(8 * 256)
+    for (let i = 0; i < 256; i++) {
+      let v = i
+      for (let b = 0; b < 8; b++) v = (v >>> 1) ^ (v & 1 ? 0xedb88320 : 0)
+      table[i] = v
+    }
+    for (let i = 256; i < table.length; i++) {
+      const v = table[i - 256]
+      table[i] = table[v & 255] ^ (v >>> 8)
+    }
+    function updateCRC(c, buf) {
+      let i = 0
+      for (; i + 8 <= buf.length; i += 8) {
+        c ^= buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16) | (buf[i + 3] << 24)
+        c =
+          table[1792 + (c & 255)] ^
+          table[1536 + ((c >>> 8) & 255)] ^
+          table[1280 + ((c >>> 16) & 255)] ^
+          table[1024 + (c >>> 24)] ^
+          table[768 + buf[i + 4]] ^
+          table[512 + buf[i + 5]] ^
+          table[256 + buf[i + 6]] ^
+          table[buf[i + 7]]
+      }
+      for (; i < buf.length; i++) c = table[(c ^ buf[i]) & 255] ^ (c >>> 8)
+      return c
+    }
     async function crc(blob) {
       let c = -1
       for (let pos = 0; pos < blob.size; pos += 4194304) {
         const buf = new Uint8Array(await blob.slice(pos, pos + 4194304).arrayBuffer())
-        for (let i = 0; i < buf.length; i++) c = table[(c ^ buf[i]) & 255] ^ (c >>> 8)
+        c = updateCRC(c, buf)
       }
       return (c ^ -1) >>> 0
+    }
+    const MiB = 1024 * 1024
+
+    // Use a smoothed transfer rate and pick a block that fits about three seconds.
+    function chooseChunk(rate) {
+      let bytes = 4 * MiB
+      while (bytes < 64 * MiB && bytes * 2 <= rate * 3) bytes *= 2
+      return bytes
+    }
+
+    function prepare(source, start, length) {
+      const body = source.slice(start, start + length)
+      // A read error can happen before the previous request finishes.
+      return crc(body).then(
+        (sum) => ({ body, sum }),
+        (error) => ({ error }),
+      )
+    }
+
+    async function upload(source, status, headers, stats) {
+      let start = 0
+      let index = 0
+      for (const length of status.lengths) {
+        info.textContent = '核对已传部分 ' + (index + 1) + ' / ' + status.lengths.length
+        if ((await crc(source.slice(start, start + length))) !== status.checks[index])
+          throw Error('文件内容不匹配，请选择原文件')
+        start += length
+        index++
+      }
+      if (start !== status.offset || index !== status.checks.length)
+        throw Error('进度不一致，请刷新')
+      stats.start()
+      let target = status.chunk
+      let rate = 0
+      let pending = start < source.size ? prepare(source, start, target) : null
+      while (pending) {
+        info.textContent = '准备分块 ' + (index + 1)
+        const item = await pending
+        if (item.error) throw item.error
+        const { body, sum } = item
+        const end = start + body.size
+        const began = performance.now()
+        const retryCount = stats.retries
+        const sending = request(
+          'chunk',
+          {
+            ...headers,
+            'X-Index': String(index),
+            'X-Offset': String(start),
+            'X-CRC': String(sum),
+          },
+          body,
+          (loaded) => {
+            const sent = Math.min(start + loaded, end)
+            bar.value = (100 * sent) / source.size
+            info.textContent =
+              (loaded >= body.size ? '等待确认' : '发送中') +
+              ' · ' +
+              mb(sent) +
+              ' / ' +
+              mb(source.size)
+            stats.sample(sent)
+          },
+          stats,
+        )
+        // Only one request in flight. Read at most one block ahead.
+        pending = end < source.size ? prepare(source, end, target) : null
+        const ack = await sending
+        if (ack.next !== index + 1) throw Error('确认位置有误，请刷新续传')
+        const elapsed = Math.max(1, performance.now() - began)
+        const sample = (body.size * 1000) / elapsed
+        if (stats.retries !== retryCount) {
+          rate = 0
+          target = 4 * MiB
+          if (pending) pending = prepare(source, end, target)
+        } else {
+          rate = rate ? 0.65 * rate + 0.35 * sample : sample
+          target = chooseChunk(rate)
+        }
+        start = end
+        index++
+        display(start, source.size)
+        stats.sample(start)
+      }
+      return index
+    }
+
+    function meter(total, base) {
+      const label = $('#speed')
+      let time = performance.now(),
+        previous = base,
+        rate = 0,
+        high = base
+      let first = 0
+      label.textContent = ''
+      return {
+        retries: 0,
+        start() {
+          time = performance.now()
+          first = time
+        },
+        retry() {
+          this.retries++
+          rate = 0
+          previous = high
+          time = performance.now()
+          label.textContent = '等待网络恢复'
+        },
+        sample(bytes) {
+          const now = performance.now()
+          if (bytes < high) {
+            label.textContent = '正在重传当前分块'
+            return
+          }
+          high = bytes
+          if (now - time < 500 || bytes <= previous) return
+          const current = ((bytes - previous) * 1000) / (now - time)
+          rate = rate ? rate * 0.65 + current * 0.35 : current
+          previous = bytes
+          time = now
+          const remaining = Math.ceil((total - bytes) / rate)
+          label.textContent =
+            mb(rate) + '/s · ' + (remaining > 0 ? '预计剩余 ' + duration(remaining) : '等待确认')
+        },
+        finish() {
+          if (total > base && first)
+            label.textContent =
+              '本次平均 ' +
+              mb(((total - base) * 1000) / Math.max(1, performance.now() - first)) +
+              '/s'
+        },
+      }
+    }
+    function duration(sec) {
+      return sec < 60 ? sec + ' 秒' : Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒'
     }
     const mb = (n) => (n / 1048576).toFixed(1) + ' MiB'
     function display(n, total) {
@@ -132,7 +298,7 @@
         x.send(body)
       })
     }
-    async function request(step, headers = {}, body = null, progress = null) {
+    async function request(step, headers = {}, body = null, progress = null, stats = null) {
       for (let attempt = 0; ; attempt++) {
         const ctrl = new AbortController(),
           timer = setTimeout(() => ctrl.abort(), 60000)
@@ -155,6 +321,7 @@
         } finally {
           clearTimeout(timer)
         }
+        if (stats) stats.retry()
         if (attempt >= 18) throw Error('暂时连不上 Mac，请恢复网络后点击重试')
         const sec = Math.min(10, 2 ** attempt)
         info.textContent = '连接中断，' + sec + ' 秒后自动重试 · 已确认的分块会保留'
@@ -188,11 +355,10 @@
           return
         }
         if (s.done) return complete(s)
-        const C = s.chunk,
-          offset = s.checks.length
+        const offset = s.offset
         if (s.name) {
           title.textContent = s.name
-          display(Math.min(s.size, offset * C), s.size)
+          display(offset, s.size)
           hint.textContent =
             '请保持页面在前台。断网后会自动重试，重新打开时请选原文件。进度保留至 ' +
             new Date(s.until * 1000).toLocaleString('zh-CN', { hour12: false })
@@ -211,41 +377,14 @@
           throw Error('名称或大小不同，请重新选择原文件')
         title.textContent = file.name
         const h = { 'X-Name': encodeURIComponent(file.name), 'X-Size': String(file.size) }
-        const count = Math.ceil(file.size / C)
         btn.textContent = '正在发送…'
-        for (let i = 0; i < count; i++) {
-          info.textContent =
-            (i < offset ? '正在核对已传部分 ' : '正在准备分块 ') + (i + 1) + ' / ' + count
-          const buf = file.slice(i * C, (i + 1) * C),
-            sum = await crc(buf)
-          if (i < offset) {
-            info.textContent = '正在核对已传部分 ' + (i + 1) + ' / ' + offset
-            if (sum !== s.checks[i]) throw Error('文件内容不匹配，请选择原文件')
-            continue
-          }
-          await request(
-            'chunk',
-            { ...h, 'X-Index': String(i), 'X-CRC': String(sum) },
-            buf,
-            (loaded) => {
-              bar.value = (100 * (i * C + loaded)) / file.size
-              info.textContent =
-                '第 ' +
-                (i + 1) +
-                ' / ' +
-                count +
-                ' 块 · ' +
-                (loaded >= buf.size ? '等待 Mac 确认' : '正在发送 ' + mb(loaded)) +
-                ' · ' +
-                Math.floor(bar.value) +
-                '%'
-            },
-          )
-          display(Math.min((i + 1) * C, file.size), file.size)
-        }
+        const stats = meter(file.size, offset)
+        const count = await upload(file, s, h, stats)
+        stats.finish()
         info.textContent = '正在确认保存…'
         complete(await request('finish', { ...h, 'X-Index': String(count) }))
       } catch (e) {
+        $('#speed').textContent = ''
         info.textContent = e.message
         btn.disabled = false
         btn.textContent = '重新选择文件并重试'

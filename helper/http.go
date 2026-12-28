@@ -103,7 +103,7 @@ func (s *transfer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name, e := url.PathUnescape(r.Header.Get("X-Name"))
 	size, e1 := strconv.ParseInt(r.Header.Get("X-Size"), 10, 64)
 	index, e2 := strconv.Atoi(r.Header.Get("X-Index"))
-	if e != nil || e1 != nil || e2 != nil || !safe(name) || size < 1 || size > 8<<30 || index < 0 || index > 128 {
+	if e != nil || e1 != nil || e2 != nil || !safe(name) || size < 1 || size > maxUpload || index < 0 || index > int(maxUpload/minChunk) {
 		answer(w, 400, "请检查文件大小或简化文件名")
 		return
 	}
@@ -131,9 +131,27 @@ func (s *transfer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(w, 200, s.status())
 		return
 	}
-	n := min(block, size-int64(index)*block)
-	if n < 1 || r.ContentLength != n || index > len(s.checks) {
-		answer(w, 409, "请刷新后选择原文件")
+	// The last block can be short. Prior blocks must have one of the negotiated sizes.
+	n := r.ContentLength
+	if index > len(s.checks) || n < 1 || n > maxChunk {
+		answer(w, 409, "分块顺序或长度错误")
+		return
+	}
+	start := s.offset
+	if index < len(s.checks) {
+		if n != s.lengths[index] {
+			answer(w, 409, "分块大小不符，请刷新续传")
+			return
+		}
+		for _, length := range s.lengths[index:] {
+			start -= length
+		}
+	} else if n > size-start || (n != size-start && (n < minChunk || (n&(n-1)) != 0)) {
+		answer(w, 409, "分块长度与文件不符")
+		return
+	}
+	if raw := r.Header.Get("X-Offset"); raw != "" && raw != strconv.FormatInt(start, 10) {
+		answer(w, 409, "进度已变化，请刷新续传")
 		return
 	}
 	expected, err := strconv.ParseUint(r.Header.Get("X-CRC"), 10, 32)
@@ -180,13 +198,15 @@ func (s *transfer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := crc32.NewIEEE()
+	tracker := &progress{session: s, initial: s.offset, previous: time.Now()}
 	s.mu.Unlock()
-	copied, err := io.CopyN(io.MultiWriter(f, h), r.Body, n)
+	copied, err := io.CopyN(io.MultiWriter(f, h, tracker), r.Body, n)
 	s.mu.Lock()
 	if s.closed {
 		return
 	}
 	if err != nil || copied != n || h.Sum32() != uint32(expected) {
+		s.report("state")
 		_, diskError := err.(*os.PathError)
 		if f.Truncate(s.offset) != nil || diskError {
 			answer(w, 507, "写入失败，请检查 Mac 磁盘空间")
@@ -201,6 +221,7 @@ func (s *transfer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.checks = append(s.checks, uint32(expected))
+	s.lengths = append(s.lengths, n)
 	s.offset += n
 	s.report("state")
 	answer(w, 200, Msg{"next": index + 1})

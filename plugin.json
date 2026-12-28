@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "kettu-drop",
   "displayName": "Kettu Drop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "扫码在手机与 Mac 间传文件，支持断点续传。",
   "extensions": {
     "sh.kettu": {

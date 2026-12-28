@@ -28,13 +28,13 @@ func fixture(t *testing.T, path string) *transfer {
 func TestChunks(t *testing.T) {
 	s := fixture(t, "")
 	os.WriteFile(filepath.Join(s.dest, "a.zip"), []byte("old"), 0600)
-	part := bytes.Repeat([]byte("x"), int(block))
+	part := bytes.Repeat([]byte("x"), int(maxChunk))
 	tail := []byte("end")
 	post := func(step string, i int, body []byte, code int) {
 		r := httptest.NewRequest("POST", "http://"+s.host+s.key, bytes.NewReader(body))
 		r.RemoteAddr = "192.168.1.5:3210"
 		r.Header.Set("X-Name", "a.zip")
-		r.Header.Set("X-Size", fmt.Sprint(block+3))
+		r.Header.Set("X-Size", fmt.Sprint(maxChunk+3))
 		r.Header.Set("X-Index", fmt.Sprint(i))
 		r.Header.Set("X-Step", step)
 		r.Header.Set("X-CRC", fmt.Sprint(crc32.ChecksumIEEE(body)))
@@ -50,7 +50,7 @@ func TestChunks(t *testing.T) {
 	post("chunk", 0, part, 200)
 	post("chunk", 0, part, 200)
 	post("chunk", 1, tail[:1], 422)
-	if s.offset != block {
+	if s.offset != maxChunk {
 		t.Fatal("lost offset")
 	}
 	post("finish", 1, nil, 409)

@@ -75,3 +75,34 @@ func TestChangedDownloadAndAccessScope(t *testing.T) {
 		}
 	}
 }
+
+func TestVariableChunksResume(t *testing.T) {
+	s := fixture(t, "")
+	const total = 12<<20 + 3
+	post := func(index int, offset int64, data []byte, want int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://"+s.host+s.key, bytes.NewReader(data))
+		r.RemoteAddr = "127.0.0.1:3211"
+		for k, v := range map[string]any{"Name": "mixed", "Step": "chunk", "Size": total, "Index": index, "Offset": offset, "CRC": crc32.ChecksumIEEE(data)} {
+			r.Header.Set("X-"+k, fmt.Sprint(v))
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+	}
+	a, b := bytes.Repeat([]byte{1}, 8<<20), bytes.Repeat([]byte{2}, 4<<20)
+	post(0, 0, a, 200)
+	post(1, 1, b, 409)
+	post(1, 8<<20, b[:123], 409)
+	post(1, 8<<20, b, 200)
+	post(0, 0, a, 200)
+	if s.offset != 12<<20 || len(s.lengths) != 2 || s.lengths[1] != 4<<20 {
+		t.Fatal("bad resume offset")
+	}
+	post(2, s.offset, []byte("end"), 200)
+	if s.offset != total {
+		t.Fatal("short tail")
+	}
+}

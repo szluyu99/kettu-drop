@@ -59,7 +59,46 @@ for (const key of ['start', 'send', 'receive', 'stop', 'folder', 'clear']) {
   }
 }
 $('input').onclick = () => $('input').select()
+let sampleTime = 0,
+  sampleBytes = 0,
+  rate = 0,
+  idleTimer
+function measure(bytes, total, reset = false) {
+  const now = performance.now()
+  $('progress').value = (100 * bytes) / total
+  if (reset || !sampleTime || bytes < sampleBytes) {
+    rate = 0
+    sampleBytes = bytes
+    sampleTime = now
+    text('#speed', '正在测速…')
+  } else if (now - sampleTime >= 450 && bytes > sampleBytes) {
+    const instant = ((bytes - sampleBytes) * 1000) / (now - sampleTime)
+    rate = rate ? 0.65 * rate + 0.35 * instant : instant
+    sampleTime = now
+    sampleBytes = bytes
+    const sec = Math.ceil((total - bytes) / rate)
+    const eta = sec < 60 ? sec + ' 秒' : Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒'
+    text('#speed', size(rate) + '/s · 预计剩余 ' + eta)
+  }
+  clearTimeout(idleTimer)
+  if (bytes === total) {
+    text('#speed', '正在确认保存…')
+    return
+  }
+  idleTimer = setTimeout(() => {
+    if (active) {
+      text('#speed', '等待手机继续发送…')
+      sampleTime = 0
+    }
+  }, 5000)
+}
 bridge.onMessage((payload) => {
+  if (payload && typeof payload === 'object' && 'progress' in payload) {
+    const p = /** @type {any} */ (payload.progress)
+    if (active) measure(p.sent, p.size)
+    return
+  }
+  const wasActive = active
   const { state: s, items = [], text: err } = /** @type {any} */ (payload)
   const live = !!s.url,
     done = !!s.done,
@@ -117,7 +156,12 @@ bridge.onMessage((payload) => {
         : '手机扫码后在浏览器里选择文件，无需安装应用。',
   )
   $('progress').hidden = !active
-  if (active) $('progress').value = (s.offset / s.size) * 100
+  $('#speed').hidden = !active
+  if (active) measure(s.offset, s.size, !wasActive)
+  else {
+    clearTimeout(idleTimer)
+    sampleTime = 0
+  }
   text(
     '#note',
     active
@@ -126,7 +170,7 @@ bridge.onMessage((payload) => {
         ? s.note || '分块校验通过'
         : share
           ? '仅分享这个文件，停止传输后链接失效。'
-          : '单文件最大 8 GiB · 64 MiB 分块续传',
+          : '单文件最大 8 GiB · 自动分块续传',
   )
   $('#receive').hidden = !live || (!share && !done)
   text('#receive', done ? '再收一份' : share ? '切换到收件' : '开启收件')

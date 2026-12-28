@@ -68,6 +68,11 @@ kettu.on('view.data', async ({ locale }) => ({
 async function onState(message) {
   if (!message || typeof message !== 'object' || !('type' in message)) return
   const m = /** @type {EventData} */ (message)
+  if (m.type === 'progress') {
+    if (state.type === 'state' && !state.done)
+      await kettu.call('ui.postMessage', { progress: m }, { view: 'drop' })
+    return
+  }
   if (m.type === 'error') {
     lastError = m.text || ''
     return draw(lastError)

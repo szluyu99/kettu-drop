@@ -88,3 +88,13 @@ test(
     )
   },
 )
+test('in-flight progress is separate from a confirmed block', async () => {
+  const p = loadPlugin('.')
+  await click(p, 'open')
+  const send = (data) => p.programs[0].output(JSON.stringify(data) + '\n')
+  await send({ type: 'state', url: 'tmp', name: 'a', size: 100, offset: 0 })
+  await send({ type: 'progress', sent: 60, size: 100, offset: 0 })
+  assert.equal(p.posted.at(-1).message.progress.sent, 60)
+  assert.equal(p.posted.at(-1).message.progress.offset, 0)
+  assert.equal(p.notices.length, 0)
+})

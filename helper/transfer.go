@@ -20,7 +20,12 @@ import (
 //go:embed phone.html
 var page []byte
 
-const block int64 = 64 << 20
+const (
+	maxChunk     int64 = 64 << 20
+	minChunk     int64 = 4 << 20
+	initialChunk int64 = 8 << 20
+	maxUpload    int64 = 8 << 30
+)
 
 type Msg = map[string]any
 
@@ -35,6 +40,7 @@ type transfer struct {
 	srv                   *http.Server
 	dest, host, key, code string
 	name, done, note      string
+	lengths               []int64
 	checks                []uint32
 	size, offset          int64
 	until                 time.Time
@@ -48,7 +54,7 @@ type transfer struct {
 func (s *transfer) status() Msg {
 	return Msg{
 		"name": s.name, "size": s.size, "until": s.until.Unix(),
-		"checks": s.checks, "chunk": block, "done": s.done,
+		"checks": s.checks, "lengths": s.lengths, "offset": s.offset, "chunk": initialChunk, "done": s.done,
 		"note": s.note, "download": s.sending,
 	}
 }
@@ -56,7 +62,8 @@ func (s *transfer) status() Msg {
 func (s *transfer) report(kind string) {
 	m := s.status()
 	m["type"] = kind
-	m["offset"] = s.offset
+	delete(m, "checks")
+	delete(m, "lengths")
 	m["url"] = "http://" + s.host + s.key
 	m["qr"] = s.code
 	s.event(m)
@@ -112,7 +119,7 @@ func start(ip, dest, path string) (*transfer, error) {
 		return nil, e
 	}
 	s := &transfer{
-		dest: dest, checks: []uint32{}, event: emit,
+		dest: dest, checks: []uint32{}, lengths: []int64{}, event: emit,
 		until: time.Now().Add(time.Hour), slot: make(chan struct{}, 1),
 		key: "/" + base64.RawURLEncoding.EncodeToString(raw),
 	}

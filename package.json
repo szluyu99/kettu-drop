@@ -1,14 +1,14 @@
 {
   "name": "kettu-drop",
+  "version": "0.2.2",
   "private": true,
-  "type": "module",
   "scripts": {
-    "check": "tsc -p jsconfig.json && tsc -p ui-check.json",
-    "test": "node --test"
+    "build": "node pack.cjs",
+    "check": "node --check controller.js && node --check hash-worker.js && node --check sh.kettu/ui/view.js && node --check sh.kettu/main.js && node test/qr.cjs && node pack.cjs --check",
+    "test": "node --test test/*.test.mjs",
+    "package": "sh scripts/package.sh"
   },
   "devDependencies": {
-    "@kettuai/plugin-api": "file:.vendor/Kettu-b72a0ba6428f646149afeeb6341175d8a4e7a7e1/packages/plugin-api",
-    "typescript": "5.9.3",
-    "prettier": "3.5.3"
+    "@kettuai/plugin-api": "file:.vendor/Kettu-b72a0ba6428f646149afeeb6341175d8a4e7a7e1/packages/plugin-api"
   }
 }

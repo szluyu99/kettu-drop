@@ -1,0 +1,19 @@
+{
+  "language": "en",
+  "name": "Kettu Drop",
+  "description": "Scan a QR code to share files between a phone and a Mac.",
+  "tags": [
+    "macOS",
+    "LAN",
+    "file-transfer"
+  ],
+  "locales": {
+    "zh-CN": {
+      "name": "Kettu Drop",
+      "description": "手机扫码与 Mac 局域网互传文件，支持断点续传和测速。"
+    }
+  },
+  "screenshots": [
+    ".kettu/screenshots/receive.jpg"
+  ]
+}

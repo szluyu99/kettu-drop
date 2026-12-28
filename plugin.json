@@ -1,53 +1,100 @@
 {
-  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "kettu-drop",
   "displayName": "Kettu Drop",
-  "version": "0.3.0",
-  "description": "扫码在手机与 Mac 间传文件，支持断点续传。",
+  "version": "0.2.2",
+  "description": "Scan a QR code to share files between a phone and a Mac.",
   "extensions": {
     "sh.kettu": {
       "format": 1,
       "api": 1,
-      "title": "Kettu Drop",
       "script": "./sh.kettu/main.js",
-      "permissions": ["process.run", "system.notify"],
-      "views": [
+      "title": "Kettu Drop",
+      "permissions": [
+        "network.listen",
+        "files.read",
+        "files.write",
+        "process.run",
+        "system.notify"
+      ],
+      "settings": [
         {
-          "id": "drop",
-          "kind": "custom",
-          "title": "Kettu Drop",
-          "entry": "./sh.kettu/ui/index.html",
-          "fallback": "recent",
-          "pane": true
+          "key": "inbox",
+          "type": "folder",
+          "title": {
+            "zh-CN": "收件目录",
+            "en": "Receiving folder"
+          },
+          "required": true,
+          "description": {
+            "zh-CN": "选择收件目录，在本页开启「允许局域网访问」。",
+            "en": "Choose a folder and turn on “Allow from your local network” on this page."
+          }
         },
         {
-          "id": "recent",
-          "kind": "list",
+          "key": "outgoing",
+          "type": "file",
           "title": {
-            "zh-CN": "最近收件",
-            "en": "Received files"
+            "zh-CN": "可选 · 发给手机的文件",
+            "en": "Optional file to share with your phone"
           }
-        }
-      ],
-      "slots": [
-        {
-          "slot": "sidebar.page",
-          "id": "drop",
-          "title": "Kettu Drop",
-          "view": "drop",
-          "icon": "folder"
         }
       ],
       "actions": [
         {
           "id": "open",
           "title": {
-            "zh-CN": "打开 Kettu Drop 扫码传文件",
-            "en": "Open Kettu Drop"
-          },
-          "icon": "folder"
+            "en": "Open Kettu Drop",
+            "zh-CN": "打开 Kettu Drop"
+          }
+        },
+        {
+          "id": "stop",
+          "title": {
+            "en": "Stop Kettu Drop",
+            "zh-CN": "关闭 Kettu Drop"
+          }
+        },
+        {
+          "id": "refresh",
+          "title": {
+            "en": "Refresh Kettu Drop network",
+            "zh-CN": "重新检测局域网地址"
+          }
         }
-      ]
+      ],
+      "views": [
+        {
+          "id": "lab",
+          "title": "Kettu Drop",
+          "kind": "custom",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "status",
+          "pane": true
+        },
+        {
+          "id": "status",
+          "title": {
+            "en": "Transfer status",
+            "zh-CN": "传输状态"
+          },
+          "kind": "list"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "lab",
+          "title": "Kettu Drop",
+          "icon": "folder",
+          "view": "lab"
+        }
+      ],
+      "description": {
+        "en": "Scan a QR code to share files between a phone and a Mac.",
+        "zh-CN": "手机扫码与 Mac 局域网互传文件，支持断点续传和测速。"
+      }
     }
-  }
+  },
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "repository": "https://github.com/szluyu99/kettu-drop"
 }

@@ -22,48 +22,102 @@
             /></svg
           >Kettu Drop
         </div>
-        <button id="folder">打开收件夹 ↗</button>
+        <div class="header-actions">
+          <button id="refresh">检测网络</button
+          ><button id="settings" aria-controls="setup" aria-expanded="false">设置</button>
+        </div>
       </header>
-      <div class="service">
+      <div id="service" class="service">
         <div class="activity" role="status">
           <span id="light"></span>
           <div>
-            <b id="service">正在开启…</b>
+            <b id="status">正在识别网络…</b>
             <div id="expiry"></div>
           </div>
         </div>
         <button id="stop" hidden>关闭服务</button
         ><button id="start" class="primary" hidden>开启服务</button>
       </div>
-      <section class="hero">
-        <div class="qr"><img alt="用手机相机扫码" hidden /><span id="empty">正在连接…</span></div>
+      <section class="setup" id="setup" hidden aria-labelledby="setup-title">
+        <h2 id="setup-title">首次设置</h2>
+        <p id="guide" class="guide"></p>
+        <div class="setup-step">
+          <span class="step-index" id="folder-mark">1</span>
+          <div>
+            <h3 id="folder-title">选择收件目录</h3>
+            <p id="grant-path"></p>
+            <div id="destination">
+              <div class="child-line">
+                <select id="destinations" aria-label="保存位置"></select>
+                <input
+                  id="child"
+                  type="text"
+                  maxlength="64"
+                  placeholder="文件夹名称"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="新建文件夹名称"
+                  hidden
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="setup-step">
+          <span class="step-index" id="lan-mark">2</span>
+          <div>
+            <h3 id="lan-title">允许局域网访问</h3>
+            <p id="lan-help"></p>
+          </div>
+        </div>
+        <div class="setup-actions">
+          <button class="primary" id="apply">已完成，检查并收件</button>
+          <button id="send-only" hidden>仅发送至手机</button>
+          <button id="dismiss" hidden>取消</button>
+        </div>
+        <div id="setup-error" role="status" aria-live="polite"></div>
+      </section>
+      <section id="hero" class="hero" hidden>
+        <div class="qr"><img id="qr" hidden alt="扫码传输" /><span id="empty">正在连接…</span></div>
         <article>
           <small id="tag">局域网直传</small>
           <h1 id="title">扫码发送到 Mac</h1>
-          <div id="detail">手机用浏览器打开即可，无需安装应用。</div>
+          <div id="detail"></div>
           <progress hidden max="100"></progress>
-          <div id="speed" hidden></div>
+          <div id="speed"></div>
           <div id="note" role="status"></div>
           <div id="actions">
-            <button id="receive" hidden class="primary">开启收件</button
-            ><button id="send">选择文件发到手机</button>
+            <button id="up" hidden>继续收件</button
+            ><button class="primary" id="down">发送至手机</button>
+            <button id="configured" hidden>发送已指定文件</button>
+            <input type="file" id="picker" hidden />
           </div>
           <details hidden>
-            <summary>查看上传链接</summary>
-            <input readonly aria-label="临时链接" />
+            <summary>查看临时链接</summary>
+            <input id="link" readonly aria-label="临时链接" />
           </details>
         </article>
       </section>
-      <div id="error" role="alert"></div>
-      <div class="foot">
-        文件存入「下载 / Kettu Drop」 · HTTP 未加密，仅限可信网络。请勿转发二维码。
+      <div id="network">
+        <label for="ip">本机地址</label
+        ><select id="ip"></select
+        ><small id="mode"></small>
       </div>
-      <div class="heading">
-        <h2>最近收件</h2>
-        <button id="clear" hidden>清空记录</button>
+      <div id="folder-row" class="folder-row">
+        <div class="foot" id="folder"></div>
+        <button id="browse">打开目录</button>
       </div>
-      <div id="history"></div>
+
+      <section id="recent">
+        <div class="heading">
+          <h2>最近收件</h2>
+          <button id="clear" hidden>清空记录</button>
+        </div>
+        <div id="history"></div>
+      </section>
+      <p class="foot">仅限可信局域网 · HTTP 未加密 · 请勿转发链接</p>
     </main>
-    <script type="module" src="./app.js"></script>
+    <script src="./qr.js"></script>
+    <script src="./view.js"></script>
   </body>
 </html>

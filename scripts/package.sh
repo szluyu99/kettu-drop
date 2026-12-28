@@ -1,21 +1,44 @@
 #!/bin/sh
-# Build a read-only disk image from an explicit file list.
+# Only runtime files, notices and listing assets belong in an install.
 set -eu
 cd "$(dirname "$0")/.."
-version=$(plutil -extract version raw -o - plugin.json)
-test "$version" = "$(plutil -extract CFBundleShortVersionString raw -o - helper/Info.plist)"
-sh build.sh
+node pack.cjs --check
 mkdir -p dist
-stage=$(mktemp -d "$PWD/build/stage.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/Kettu Drop/sh.kettu/ui"
-cp README.md plugin.json THIRD_PARTY_NOTICES.txt "$stage/Kettu Drop/"
-cp sh.kettu/main.js "$stage/Kettu Drop/sh.kettu/"
-cp sh.kettu/ui/index.html sh.kettu/ui/app.js sh.kettu/ui/style.css "$stage/Kettu Drop/sh.kettu/ui/"
-cp INSTALL.txt "$stage/"
-ditto --noextattr --norsrc build/KettuDrop.app "$stage/KettuDrop.app"
-ln -s /Applications "$stage/Applications"
-name="Kettu-Drop-$version-macOS-arm64.dmg"
-hdiutil create -quiet -ov -format UDZO -volname "Kettu Drop $version" -fs HFS+ -srcfolder "$stage" "dist/$name"
-hdiutil verify "dist/$name"
-(cd dist && shasum -a 256 "$name" > "$name.sha256")
+python3 - <<'PY'
+from pathlib import Path
+import hashlib
+import json
+import shutil
+import tempfile
+import zipfile
+
+version = json.loads(Path("plugin.json").read_text())["version"]
+assert version == json.loads(Path("package.json").read_text())["version"]
+base = Path("dist")
+listing = json.loads(Path(".kettu/listing.json").read_text())
+paths = ["plugin.json", "README.md", "README.zh-CN.md", "THIRD_PARTY_NOTICES.txt",
+         "assets/icon.png", ".kettu/listing.json", "sh.kettu/main.js",
+         "sh.kettu/ui/index.html", "sh.kettu/ui/qr.js", "sh.kettu/ui/view.js",
+         "sh.kettu/ui/style.css", *listing.get("screenshots", [])]
+archive = base / f"Kettu-Drop-{version}-macOS-plugin.zip"
+with tempfile.TemporaryDirectory(dir=base) as work:
+    root = Path(work) / "Kettu Drop"
+    with zipfile.ZipFile(archive, "w") as z:
+        for name in sorted(paths):
+            src = Path(name)
+            assert src.is_file() and not src.is_symlink() and src.resolve().is_relative_to(Path.cwd())
+            target = root / src
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, target)
+            entry = zipfile.ZipInfo("Kettu Drop/" + name)
+            entry.external_attr = 0o100644 << 16
+            z.writestr(entry, src.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+    dest = base / "Kettu Drop"
+    if dest.exists():
+        assert (dest / "plugin.json").is_file() and not dest.is_symlink()
+        shutil.rmtree(dest)
+    root.rename(dest)
+digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n")
+print(archive, digest)
+PY

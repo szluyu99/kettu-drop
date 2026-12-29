@@ -108,7 +108,11 @@ function prefixTest(mode) {
     return { hash: digest(Buffer.from(await blob.arrayBuffer())) }
   }
   const run = () => ctx.verifyPrefix(new Blob([bytes]), meta, fallback, () => {})
-  return { run, bytes, meta, counts: () => [count, released, reads] }
+  ctx.TextEncoder = TextEncoder
+  ctx.blockDigest = async (bytes) => digest(bytes)
+  const fingerprint = () =>
+    ctx.fileDigest(new Blob([bytes]), meta.chunk, checks[0], fallback, () => {})
+  return { run, fingerprint, bytes, meta, counts: () => [count, released, reads] }
 }
 test('parallel prefix verifies short tails and catches corruption in each lane', async () => {
   const { run, bytes, counts } = prefixTest()
@@ -129,4 +133,14 @@ test('failed workers trigger a full sequential check and invalid offsets are rej
   await assert.rejects(run, /内容不匹配/)
   meta.offset = 34
   await assert.rejects(run, /进度异常/)
+})
+test('duplicate manifest covers every block in order with worker and sequential fallback', async () => {
+  for (const mode of ['ok', 'fail']) {
+    const { fingerprint, bytes, meta, counts } = prefixTest(mode)
+    const expected = createHash('sha256').update(meta.checks.join('')).digest('base64')
+    assert.equal(await fingerprint(), expected)
+    assert.deepEqual(counts(), [3, 3, mode === 'ok' ? 0 : 20])
+    bytes[bytes.length - 1] ^= 1
+    assert.notEqual(await fingerprint(), expected)
+  }
 })

@@ -3,7 +3,7 @@
 // selected private interface. No request, filename or secret is sent.
 async function checkLocalAddress(s) {
   const ip = currentIP()
-  if (!s || s !== live || s.reading || (s.size && !s.source)) return
+  if (!s || s.reading || (s.size && !s.source)) return
   const revision = (s.checkId = (s.checkId || 0) + 1)
   let result = 'unknown'
   if (
@@ -24,7 +24,7 @@ async function checkLocalAddress(s) {
       else if (!test.timedOut && test.exitCode === 1) result = 'unreachable'
     } catch {}
   }
-  if (s === live && s.checkId === revision && currentIP() === ip) s.reach = result
+  if (s.checkId === revision && currentIP() === ip) s.reach = result
 }
 
 function privateAddress(ip) {
@@ -34,7 +34,7 @@ function privateAddress(ip) {
   const [a, b] = numbers.map(Number)
   return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
 }
-async function discover() {
+async function discover(ticket = generation) {
   const [route, list] = await Promise.all([
     kettu
       .call('process.run', {
@@ -45,6 +45,7 @@ async function discover() {
       .catch(() => null),
     kettu.call('process.run', { command: '/sbin/ifconfig', args: ['-a'], timeoutMs: 3000 }),
   ])
+  if (ticket !== generation) return
   if (list.exitCode !== 0 || list.timedOut) throw Error('地址查询失败，请重新检测')
   const preferred = route?.stdout.match(/interface:\s*(en\d+)\b/)?.[1]
   const found = []
@@ -63,7 +64,8 @@ async function discover() {
 const currentIP = () => selected || networks[0]?.ip || ''
 function link() {
   const ip = currentIP()
-  return live && ip && live.reach !== 'unreachable' ? live.url.replace('127.0.0.1', ip) : ''
+  if (!live || !ip || live.reach === 'unreachable' || Date.now() >= live.until) return ''
+  return live.url.replace('127.0.0.1', ip)
 }
 
 // src/files.js
@@ -73,11 +75,11 @@ const target = (path, where) => ({
   setting: 'inbox',
   path: where.subdir ? where.subdir + '/' + path : path,
 })
-const validChild = (value) =>
-  typeof value === 'string' &&
-  value.length <= 64 &&
-  !value.startsWith('.') &&
-  !/[\\/:\x00-\x1f\u202e]/.test(value)
+// Reject path separators, controls and directional overrides in displayed names.
+const validName = (name) =>
+  typeof name === 'string' && !!name && !/[\\/:\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(name)
+const component = (name) => validName(name) && !name.startsWith('.')
+const validChild = (value) => value === '' || (component(value) && value.length <= 64)
 async function locationSettings() {
   const [grant, pref] = await Promise.all([
     kettu.call('settings.get', 'inbox'),
@@ -113,8 +115,75 @@ async function remember(s) {
     note: s.warning || s.zip || '分块校验通过',
     root: s.root,
   }
+  // Each Base64 SHA-256 is 44 characters. Even at 8 GiB the ordered
+  // manifest fits one crypto call. Only a compact summary goes into storage.
+  if (s.version && s.checks.length === Math.ceil(s.size / chunk)) {
+    const digest = await kettu.call('crypto.sha256', { data: s.checks.join('') }).catch(() => null)
+    if (digest)
+      item.match = {
+        original: s.name,
+        chunk,
+        first: s.checks[0],
+        digest: digest.base64,
+        version: s.version,
+        warning: s.warning,
+      }
+  }
   const items = await history()
   await kettu.call('storage.set', 'history', [item, ...items].slice(0, 15))
+}
+
+// The check is advisory and never claims a writer or consumes the QR.
+// Neither stage returns stored hashes, directory paths or a list of names.
+async function duplicate(s, headers, confirm = false) {
+  const root = s.root
+  const idle = () =>
+    live === s &&
+    s.root === root &&
+    !s.source &&
+    !s.size &&
+    !s.verifying &&
+    !s.testing &&
+    !s.pending.size &&
+    !s.draining &&
+    transition?.action !== 'apply' &&
+    Date.now() < s.until
+  const first = headers['x-file'],
+    size = Number(headers['x-size']),
+    digest = headers['x-digest']
+  if (
+    !first ||
+    !idle() ||
+    !Number.isSafeInteger(size) ||
+    size < 1 ||
+    size > limit ||
+    (confirm && (!digest || Number(headers['x-revision']) !== s.revision))
+  )
+    return null
+  try {
+    const name = decodeURIComponent(headers['x-name'] || '')
+    if (!component(name) || name.length > 180) return null
+    for (const item of await history()) {
+      const m = item.match
+      if (
+        !m ||
+        item.root !== root ||
+        item.size !== size ||
+        m.chunk !== chunk ||
+        m.first !== first ||
+        (m.original !== name && item.name !== name) ||
+        (confirm && m.digest !== digest) ||
+        !component(item.name)
+      )
+        continue
+      if (!idle()) return null
+      const disk = await diskSource(target(item.name, s), s.grant, s.subdir).catch(() => null)
+      if (disk?.version === m.version && disk?.size === size && idle()) {
+        return confirm ? { name: item.name, warning: m.warning } : true
+      }
+    }
+  } catch {} // Cache, storage or grant failures must never prevent a normal upload.
+  return null
 }
 async function finder(name) {
   const where = await locationSettings(),
@@ -122,12 +191,7 @@ async function finder(name) {
   if (!root || !root.startsWith('/')) throw Error('请先选择收件目录')
   let args = [root]
   if (name !== undefined) {
-    if (
-      !name ||
-      /[\\/:\x00-\x1f]/.test(name) ||
-      name.startsWith('.') ||
-      !(await history()).some((x) => x.name === name && x.root === root)
-    )
+    if (!component(name) || !(await history()).some((x) => x.name === name && x.root === root))
       throw Error('请在原收件目录中查找')
     const info = await kettu.call('files.stat', target(name, where))
     if (info?.kind !== 'file' || info.link) throw Error('文件已移走或删除')
@@ -225,8 +289,11 @@ async function save(s) {
         body: [s.saved, s.warning].filter(Boolean).join(' · ').slice(0, 500),
       })
       .catch(() => {})
-    if (s === live) note = s.warning ? '已保存 · 请检查 ZIP' : '已保存到收件目录'
-    if (s === live) expire(s, 90000)
+    if (s === live) {
+      note = s.warning ? '已保存 · 请检查 ZIP' : '已保存到收件目录'
+      s.continuous = true
+      expire(s, continueMs)
+    }
     return
   }
   throw Error('同名文件过多')
@@ -234,24 +301,18 @@ async function save(s) {
 
 async function removeTemp(s) {
   if (!s.version || s.saved || s.grant !== (await kettu.call('settings.get', 'inbox'))) return
-  const file = await kettu.call('files.read', {
-    ...target(s.tmp, s),
-    offset: 0,
-    length: 1,
-    as: 'base64',
-  })
-  if (file.version === s.version) await kettu.call('files.delete', target(s.tmp, s))
+  // Delete uses Trash. Empty only our last write, then verify before moving it.
+  const at = target(s.tmp, s)
+  const clean = await kettu.call('files.write', { ...at, version: s.version, text: '' })
+  const file = await kettu.call('files.read', { ...at, length: 1, as: 'base64' })
+  if (file.version === clean.version && s.grant === (await kettu.call('settings.get', 'inbox')))
+    await kettu.call('files.delete', at)
 }
 
 // src/download.js
 // One transient listing, bound to the requesting desktop frame. The frame can
 // only choose an index from this page. No path or directory listing goes over HTTP.
 let listing = null
-const component = (name) =>
-  typeof name === 'string' &&
-  !!name &&
-  !name.startsWith('.') &&
-  !/[\\/:\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(name)
 async function checkParents(dir) {
   let path = ''
   for (const name of dir.split('/').filter(Boolean)) {
@@ -261,41 +322,55 @@ async function checkParents(dir) {
     if (f?.kind !== 'folder' || f.link) throw Error('目录已变化，请重新选择')
   }
 }
+const showPicker = (frame, picker) => kettu.call('ui.postMessage', { picker }, { frame })
+const pickerError = ({ frame, id }, error) => showPicker(frame, { sendId: id, error })
 async function directAction(frame, msg) {
   if (msg.action === 'closeFiles') {
-    if (listing?.frame === frame) listing = null
+    if (transition?.sharing && transition.frame === frame && transition.id !== msg.sendId) return
+    if (listing?.frame === frame && (!msg.token || listing.token === msg.token)) listing = null
+    cancelSelection(frame, msg.sendId)
+    // The user can cancel just after the code is ready but before it is drawn.
+    if (msg.sendId && live?.sendId === msg.sendId && live.owner === frame) {
+      await stop()
+      await refresh()
+    }
     return
   }
-  const post = (picker) => kettu.call('ui.postMessage', { picker }, { frame })
+  const { action, token, index, sendId } = msg
+  const page = listing
+  const fail = (error) => showPicker(frame, { sendId, listId: msg.listId, error })
+  if (action !== 'listFiles' && (!page?.entries || page.frame !== frame || page.token !== token))
+    return fail('列表已更新，请重新选择')
+  const entry = action === 'chooseFile' && Number.isInteger(index) && page.entries[index]
+  if (action === 'chooseFile' && !entry) return fail('请选择文件')
+  if (entry?.kind === 'file')
+    return command('direct', null, {
+      entry,
+      grant: page.grant,
+      dir: page.dir,
+      frame,
+      token,
+      sendId,
+    })
+  if (transition || occupied()) return fail('传输中，请稍后重试')
+  // Closing or superseding the panel invalidates even a still-loading page.
+  const request = { frame, token }
+  listing = request
   try {
-    if (transition || occupied()) throw Error('传输中，请稍后重试')
     const where = await locationSettings()
     if (!where.grant) throw Error('请先授权收件目录')
     let dir = where.subdir,
       cursor
-    if (msg.action !== 'listFiles') {
-      const page = listing
-      if (!page || page.frame !== frame || msg.token !== page.token || page.grant !== where.grant)
-        throw Error('列表已更新，请重新选择')
-      dir = page.dir
-      if (msg.action === 'parent') dir = dir.split('/').slice(0, -1).join('/')
-      else if (msg.action === 'moreFiles' && page.next) cursor = page.next
-      else {
-        const entry = Number.isInteger(msg.index) && page.entries[msg.index]
-        if (!entry || msg.action !== 'chooseFile') throw Error('请选择文件')
-        if (entry.kind === 'file') {
-          await command('direct', null, {
-            entry,
-            grant: where.grant,
-            dir,
-            frame,
-            token: page.token,
-          })
-          return
-        }
-        dir = entry.path
-      }
+    if (action !== 'listFiles') {
+      if (page.grant !== where.grant) throw Error('授权目录已变化')
+      if (action === 'parent') dir = page.dir.split('/').slice(0, -1).join('/')
+      else if (action === 'moreFiles' && page.next) {
+        dir = page.dir
+        cursor = page.next
+      } else if (entry?.kind === 'folder') dir = entry.path
+      else throw Error('请选择文件')
     }
+    if (listing !== request) return
     await checkParents(dir)
     const options = {
       setting: 'inbox',
@@ -313,42 +388,65 @@ async function directAction(frame, msg) {
       if (entry.kind === 'folder' || (entry.kind === 'file' && entry.size > 0))
         entries.push({ ...entry, name })
     }
-    const token = await kettu.call('random.bytes', 12)
-    listing = { token, frame, grant: where.grant, dir, entries, next: result.nextCursor }
-    await post({
-      token,
+    const nextToken = await kettu.call('random.bytes', 12)
+    if (listing !== request) return
+    listing = { token: nextToken, frame, grant: where.grant, dir, entries, next: result.nextCursor }
+    await showPicker(frame, {
+      token: nextToken,
+      listId: msg.listId,
       dir,
       paged: !!cursor,
       next: !!result.nextCursor,
       entries: entries.map(({ name, size, kind }) => ({ name, size, kind })),
     })
   } catch (e) {
-    await post({ error: e.message || '无法读取目录' })
+    if (listing === request) await fail(e.message || '无法读取目录')
   }
 }
-async function openEntry(pick, where) {
+
+// Pin both kinds of disk-backed shares before exposing a QR, including the preset.
+async function diskSource(at, grant, dir, expected) {
+  if (dir) await checkParents(dir)
+  const f = await kettu.call('files.stat', at)
   if (
-    !listing ||
-    listing.token !== pick.token ||
-    listing.frame !== pick.frame ||
-    where.grant !== pick.grant
-  )
-    throw Error('授权已变化，请重新选择文件')
-  await checkParents(pick.dir)
-  const at = { setting: 'inbox', path: pick.entry.path }
-  const file = await kettu.call('files.stat', at)
-  if (
-    file?.kind !== 'file' ||
-    file.link ||
-    !file.size ||
-    file.size !== pick.entry.size ||
-    file.modifiedAt !== pick.entry.modifiedAt
+    f?.kind !== 'file' ||
+    f.link ||
+    !f.size ||
+    (expected && (f.size !== expected.size || f.modifiedAt !== expected.modifiedAt))
   )
     throw Error('文件已变化，请重新选择')
-  const first = await kettu.call('files.read', { ...at, offset: 0, length: 1, as: 'base64' })
-  if (first.size !== file.size || where.grant !== (await kettu.call('settings.get', 'inbox')))
-    throw Error('文件已变化，请重新选择')
-  return { ...file, at, dir: pick.dir, version: first.version }
+  const head = await kettu.call('files.read', { ...at, offset: 0, length: 1, as: 'base64' })
+  if (
+    !head.version ||
+    head.size !== f.size ||
+    grant !== (await kettu.call('settings.get', at.setting))
+  )
+    throw Error('文件或授权已变化，请重新选择')
+  return { at, grant, dir, size: f.size, modifiedAt: f.modifiedAt, version: head.version }
+}
+
+async function openSource(pick, where) {
+  if (!pick) {
+    const grant = await kettu.call('settings.get', 'outgoing')
+    if (!grant) throw Error('请在插件详情的「发给手机的文件」中选择文件')
+    const name = grant.split('/').pop()
+    if (!validName(name)) throw Error('请重新选择文件')
+    return { ...(await diskSource({ setting: 'outgoing' }, grant)), name }
+  }
+  if (pick.entry) {
+    if (
+      listing?.token !== pick.token ||
+      listing?.frame !== pick.frame ||
+      where.grant !== pick.grant
+    )
+      throw Error('授权已变化，请重新选择文件')
+    const at = { setting: 'inbox', path: pick.entry.path }
+    return { ...(await diskSource(at, pick.grant, pick.dir, pick.entry)), name: pick.entry.name }
+  }
+  const { frame, id, name, size } = pick
+  if (!frame || !id || !validName(name) || !Number.isSafeInteger(size) || size < 1)
+    throw Error('请选择有效的非空文件')
+  return { frame, id, name, size }
 }
 
 function rangeOf(value, size) {
@@ -363,6 +461,7 @@ function rangeOf(value, size) {
 // No broad filesystem permission or second copy of the file is needed.
 async function fromView(s, offset, length) {
   const token = await kettu.call('random.bytes', 12)
+  if (s !== live) throw Error('已关闭')
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(), 15000)
     function finish(data) {
@@ -389,16 +488,15 @@ async function fromView(s, offset, length) {
   })
 }
 async function fileBlock(s, offset, length) {
-  const at = s.source.at || { setting: 'outgoing' }
+  const { at, version } = s.source
   const res = await kettu.call('files.read', { ...at, offset, length, as: 'base64' })
   if (
     res.size !== s.size ||
-    (s.version && res.version !== s.version) ||
+    res.version !== version ||
     !res.base64 ||
     decodedLength(res.base64) !== length
   )
     throw Error('文件已改变')
-  s.version = res.version
   return res.base64
 }
 async function download(s, r, start, end) {
@@ -440,46 +538,35 @@ async function serveFile(s, r) {
         : {}),
     },
   }
+  const { at, grant, dir, version } = s.source
+  if (at) {
+    const current = await diskSource(at, grant, dir, s.source).catch(() => null)
+    if (s !== live) return reply('链接已失效', 410)
+    if (current?.version !== version) return reply('文件已改变，请重新分享', 409)
+  }
   if (r.method === 'HEAD') return answer
   if (s.reading) return reply('请稍后再试', 409)
-  if (!s.source.frame) {
-    if (s.source.at) {
-      if (s.grant !== (await kettu.call('settings.get', 'inbox'))) return reply('授权已变化', 410)
-      try {
-        await checkParents(s.source.dir)
-      } catch {
-        return reply('目录已变化', 409)
-      }
-    }
-    const f = await kettu
-      .call('files.stat', s.source.at || { setting: 'outgoing' })
-      .catch(() => null)
-    if (!f || (s.source.at && f.link) || f.modifiedAt !== s.source.modifiedAt || f.size !== s.size)
-      return reply('文件已改变，请重新分享', 409)
-    if (s.source.at) {
-      const head = await kettu
-        .call('files.read', { ...s.source.at, offset: 0, length: 1, as: 'base64' })
-        .catch(() => null)
-      if (head?.version !== s.version) return reply('文件已改变，请重新分享', 409)
-    }
-    if (s.reading || s !== live) return reply('请稍后再试', 409)
-  }
   s.reading = true
   s.start = Date.now()
   s.offset = start
   s.base = start
+  s.end = end
   s.updated = 0
-  note = '正在发送'
+  const partial = end - start < s.size
+  note = partial ? '正在分段发送' : '正在发送'
   setTimeout(async () => {
     try {
       await download(s, r, start, end)
-      if (s === live) note = '已发送 · 可重复下载'
+      if (s === live) note = partial ? '已发送部分内容' : '已发送 · 可重复下载'
     } catch {
       if (s === live) note = '下载中断，请重试或重新选文件'
       await kettu.call('network.close', r.id).catch(() => {})
     } finally {
       s.reading = false
-      if (s === live) await refresh()
+      if (s === live) {
+        if (Date.now() >= s.until) await stop()
+        await refresh()
+      }
     }
   }, 0)
   return { ...answer, more: true }
@@ -537,14 +624,20 @@ function timing(s) {
   const count = s.checks.length
   return { hash: s.hashMs / count, write: s.writeMs / count }
 }
-const ack = (s) =>
-  reply({
-    offset: s.offset,
-    done: !!s.saved,
-    timing: s.saved ? timing(s) : undefined,
-    saved: s.saved || '',
+const continueMs = 10 * 60 * 1000
+function receipt(s, id) {
+  return {
+    done: true,
+    revision: s.revision,
+    saved: s.saved,
+    size: s.size,
+    timing: timing(s),
     warning: s.warning || s.zip || '',
-  })
+    remaining: id === s.writer.id ? Math.max(0, s.until - Date.now()) : 0,
+  }
+}
+const ack = (s, id = s.writer?.id) =>
+  reply({ offset: s.offset, ...(s.saved ? receipt(s, id) : { done: false }) })
 function cancelWaiting(s, answer) {
   for (const item of s.pending.values()) item.resolve(answer)
   s.pending.clear()
@@ -560,7 +653,7 @@ async function append(s, item) {
   })
   s.version = write.version
   if (write.size !== s.offset + n) throw Error('写入长度错误')
-  if (live !== s) return
+  if (live !== s || s.cancelling) return
   // Out-of-order packets alone must not reserve the file or the two-hour window.
   if (!s.offset) {
     const { name, size, key } = s.writer
@@ -586,7 +679,8 @@ async function drain(s) {
     s.writing = pos
     try {
       await append(s, item)
-      item.resolve(live === s ? ack(s) : reply('已关闭', 410))
+      if (s.cancelling && !s.saved) item.resolve(reply('发送已取消', 423))
+      else item.resolve(live === s ? ack(s) : reply('已关闭', 410))
     } catch {
       note = '写入失败，请检查收件目录和磁盘空间'
       const failure = reply(note, 507)
@@ -600,10 +694,87 @@ async function drain(s) {
   }
   s.draining = null
 }
-// A writer is bound atomically after digest validation, before any enqueue.
-// Revision + verified offset form a snapshot: a late request can never take
-// ownership back after a different page has resumed this transfer.
 const leaseMs = 8000
+// Keep the listener, retire old packets and give the next file a distinct temp path.
+function resetUpload(s, followup = null) {
+  s.revision++
+  Object.assign(s, {
+    writer: null,
+    followup,
+    saved: '',
+    finalName: '',
+    warning: '',
+    zip: '',
+    ended: 0,
+    version: null,
+    key: null,
+    name: '',
+    size: 0,
+    offset: 0,
+    checks: [],
+    start: 0,
+    updated: 0,
+    hashMs: 0,
+    writeMs: 0,
+    displayId: ++displaySerial,
+    tmp: '.drop-' + s.path.slice(1) + '-' + s.revision + '.part',
+  })
+  note = followup ? '等待继续发送' : '等待扫码'
+}
+
+async function nextUpload(s, headers) {
+  const id = headers['x-upload'],
+    revision = Number(headers['x-revision'])
+  // The first response may have been lost before the phone sent any data.
+  if (s.followup && s.followup === id && revision + 1 === s.revision) return
+  if (!s.saved || s.writer.id !== id || revision !== s.revision)
+    return reply('收件状态已变化，请刷新页面', 423)
+  if (s.draining || transition) return reply('正在保存，请稍后重试', 409)
+  let where
+  try {
+    where = await locationSettings()
+    await validateFolder(where)
+  } catch {
+    return reply('请检查 Mac 收件目录', 507)
+  }
+  if (live !== s || Date.now() >= s.until) return reply('链接已失效', 410)
+  if (transition || revision !== s.revision || where.grant !== s.grant)
+    return reply('收件状态已变化，请重试', 409)
+  Object.assign(s, where)
+  resetUpload(s, id)
+  expire(s, continueMs)
+  await refresh().catch(() => {})
+}
+
+async function cancelUpload(s, headers) {
+  const id = headers['x-upload'],
+    revision = Number(headers['x-revision'])
+  if (!/^[a-f0-9]{32}$/.test(id) || !Number.isSafeInteger(revision)) return reply('请求无效', 400)
+  if (s.saved) return ack(s, id)
+  const owner = s.writer
+  if (!owner && revision < s.revision) return reply({ revision: s.revision })
+  if (revision !== s.revision && !(owner?.id === id && revision === owner.revision))
+    return reply('任务已变化，请刷新页面', 423)
+  if (s.testing || (owner && owner.id !== id && (s.verifying || Date.now() < owner.until)))
+    return reply('其他页面正在发送，请稍后重试', 409)
+
+  s.cancelling = true
+  try {
+    cancelWaiting(s, reply('发送已取消', 423))
+    if (s.draining) await s.draining.catch(() => {})
+    if (s.saved) return ack(s, id)
+    await removeTemp(s).catch(() => {})
+    if (live !== s) return reply('已关闭', 410)
+    if (s.size)
+      expire(s, Math.max(1, Math.min(s.continuous ? continueMs : 3600000, s.until - Date.now())))
+    resetUpload(s)
+    await refresh().catch(() => {})
+    return reply({ revision: s.revision })
+  } finally {
+    s.cancelling = false
+  }
+}
+// Revision and verified offset prevent late packets from reclaiming a transfer.
 function admit(s, headers, meta) {
   const id = headers['x-upload']
   const revision = Number(headers['x-revision']),
@@ -618,8 +789,9 @@ function admit(s, headers, meta) {
   if (!same) {
     if (s.saved || revision !== s.revision || base !== s.offset)
       return reply('收件进度已变化，请重新选择原文件', 423)
-    if (owner && (s.draining || s.pending.size || Date.now() < owner.until))
+    if (owner && (s.draining || s.pending.size || (owner.id !== id && Date.now() < owner.until)))
       return reply('另一个页面正在上传，请稍后重试', 409)
+    s.followup = null
     s.writer = { ...meta, id, revision, base }
     s.revision++
   } else if (base !== owner.base) return reply('续传进度不一致', 400)
@@ -654,10 +826,8 @@ async function receive(s, r) {
   }
   const valid = /^[A-Za-z0-9+/]{43}=$/
   if (
-    !name ||
+    !component(name) ||
     name.length > 180 ||
-    /[\\/:\u0000-\u001f\u202e]/.test(name) ||
-    name.startsWith('.') ||
     !valid.test(hash) ||
     !valid.test(key) ||
     (!offset && key !== hash)
@@ -679,6 +849,7 @@ async function receive(s, r) {
   const hashMs = Math.max(0, Date.now() - hashStart)
   if (digest.base64 !== hash) return reply('分块校验失败', 422)
   if (s !== live) return reply('已停止', 410)
+  if (s.cancelling) return reply('发送已取消', 423)
   if (s.testing) return reply('测速中', 503)
   const denied = admit(s, r.headers, { name, size, key })
   if (denied) return denied
@@ -741,20 +912,7 @@ async function measureDisk(s, data) {
     }
     return Math.round((1000 * rounds * chunk) / Math.max(1, Date.now() - start))
   } finally {
-    if (test.version && test.grant === (await kettu.call('settings.get', 'inbox'))) {
-      // files.delete uses Trash. Empty our own scratch file before moving it there.
-      try {
-        const clean = await kettu.call('files.write', {
-          ...target(test.tmp, test),
-          mode: 'replace',
-          version: test.version,
-          text: '',
-        })
-        test.version = clean.version
-      } finally {
-        await removeTemp(test)
-      }
-    }
+    await removeTemp(test)
   }
 }
 // Measure calls over the same payload and the same bridge as uploads. These
@@ -803,27 +961,29 @@ async function probe(s, r, path) {
 let live = null,
   timer = null,
   polling = null,
-  transition = false
+  transition = null
 let note = '已关闭',
   networks = [],
   selected = ''
 
 function occupied() {
   return (
-    live?.testing || live?.verifying || live?.reading || (live?.size && !live.source && !live.saved)
+    live?.testing ||
+    live?.cancelling ||
+    live?.verifying ||
+    live?.reading ||
+    (live?.size && !live.source && !live.saved)
   )
 }
-let setupIssue = '',
-  configuring = false
+let setupIssue = ''
 async function applySetup(choice, ticket = generation) {
   if (occupied()) throw Error('传输中，请完成后再改设置')
   const where = await locationSettings()
   if (choice && choice.grant !== where.grant) throw Error('收件目录已变化，请确认后再保存')
   if (choice && where.grant && choice.subdir !== where.subdir) {
-    if (!validChild(choice.subdir))
+    const subdir = typeof choice.subdir === 'string' ? choice.subdir.trim() : null
+    if (!validChild(subdir) || (subdir === '' && choice.subdir !== ''))
       throw Error('请输入单层文件夹名称，不能以点开头或包含斜杠、冒号')
-    const subdir = choice.subdir.trim()
-    if (!validChild(subdir)) throw Error('请使用普通文件夹名称')
     await validateFolder({ ...where, subdir }, true)
     if (occupied() || where.grant !== (await kettu.call('settings.get', 'inbox')))
       throw Error('收件状态已变化，请重新检查')
@@ -843,16 +1003,17 @@ async function applySetup(choice, ticket = generation) {
 
 let displaySerial = 0
 function progress(s) {
+  const base = s?.reading ? s.base : 0
   return {
     displayId: s?.displayId,
+    followup: !!s?.followup,
     note,
     reading: !!s?.reading,
-    base: s?.base || 0,
     start: s?.start,
     until: s?.until || 0,
     name: s?.name || '',
-    size: s?.size || 0,
-    offset: s?.offset || 0,
+    size: s?.reading ? s.end - base : s?.size || 0,
+    offset: (s?.offset || 0) - base,
   }
 }
 // Never wait on the UI or reload settings and history inside a transfer.
@@ -874,10 +1035,13 @@ async function status() {
     subdir,
     setupIssue,
     reach: live?.reach || 'unknown',
-    history: items.filter((item) => item.root === root),
-    direct: !!live?.source?.at,
+    history: items
+      .filter((item) => item.root === root)
+      .map(({ name, size, time, note }) => ({ name, size, time, note })),
+    direct: live?.source?.at?.setting === 'inbox',
     picked: !!live?.source?.frame,
     pickId: live?.source?.id,
+    sendId: live?.sendId,
     zip: live?.zip,
     ended: live?.ended,
     ip: currentIP(),
@@ -898,12 +1062,19 @@ async function refresh() {
 }
 // Stop preempts discovery and invalidates unfinished starts, even during a UI transition.
 let generation = 0
+// No new session is reachable while its address is being checked.
+let opening = null
+function discardListener() {
+  const pending = opening
+  opening = null
+  if (pending) pending.then((l) => kettu.call('network.close', l.handle)).catch(() => {})
+}
 async function stop() {
   generation++
+  discardListener()
+  if (transition?.sharing) transition = null
   setupIssue = ''
-  await closeSession()
-}
-async function closeSession() {
+
   const old = live
   live = null
   listing = null
@@ -912,7 +1083,7 @@ async function closeSession() {
   if (old) {
     old.slice?.finish()
     cancelWaiting(old, reply('已关闭', 410))
-    await kettu.call('network.close', old.handle)
+    await kettu.call('network.close', old.listener.handle)
     if (old.draining) await old.draining.catch(() => {})
     if (old.testing) await old.testing.catch(() => {})
     await removeTemp(old).catch(() => {})
@@ -924,42 +1095,21 @@ function expire(s, ms) {
   s.until = Date.now() + ms
   timer = setTimeout(async () => {
     if (live === s) {
-      await stop()
+      // New requests already fail at the deadline. Let the open response finish.
+      if (!s.reading) await stop()
       await refresh()
     }
   }, ms)
 }
 
-async function begin(mode, pick, ticket = generation) {
+async function begin(mode, pick, ticket = generation, task) {
   if (occupied()) throw Error('传输尚未完成，请先关闭当前服务')
-  await discover()
+  const received = live?.saved
+  const [where] = await Promise.all([locationSettings(), discover(ticket)])
+  if (ticket !== generation) return
   if (!currentIP()) throw Error('没有找到局域网 IPv4 地址，请连接 Wi-Fi 或有线网络')
-  const where = await locationSettings()
-  let source,
-    name = ''
-  if (pick?.entry) {
-    source = await openEntry(pick, where)
-    name = pick.entry.name
-  } else if (pick) {
-    if (
-      !pick.frame ||
-      !pick.id ||
-      typeof pick.name !== 'string' ||
-      !pick.name ||
-      /[\\/:\x00-\x1f]/.test(pick.name) ||
-      !Number.isSafeInteger(pick.size) ||
-      pick.size < 1
-    )
-      throw Error('请选择非空文件')
-    source = pick
-    name = pick.name
-  } else if (mode === 'down') {
-    const file = await kettu.call('settings.get', 'outgoing')
-    if (!file) throw Error('请在插件详情的「发给手机的文件」中选择文件')
-    source = await kettu.call('files.stat', { setting: 'outgoing' })
-    if (!source || source.kind !== 'file' || !source.size) throw Error('请选择可读取的非空文件')
-    name = file.split('/').pop()
-  } else {
+  const source = mode === 'down' ? await openSource(pick, where) : null
+  if (!source) {
     try {
       await validateFolder(where)
     } catch (e) {
@@ -967,27 +1117,32 @@ async function begin(mode, pick, ticket = generation) {
       throw e
     }
   }
-  if (occupied()) throw Error('正在传输，请稍后再试')
   if (ticket !== generation) return
-  await closeSession()
   const id = await kettu.call('random.bytes', 16)
   if (ticket !== generation) return
-  const listener = await kettu.call('network.listen', { name: 'Kettu Drop' })
-  if (ticket !== generation) {
-    await kettu.call('network.close', listener.handle)
-    return
+  // Keep the current QR usable until we can atomically swap in the new random path.
+  let listener = live?.listener
+  if (!listener) {
+    opening = kettu.call('network.listen', { name: 'Kettu Drop' })
+    try {
+      listener = await opening
+    } catch (e) {
+      if (ticket === generation) opening = null
+      throw e
+    }
+    if (ticket !== generation) return
   }
   const s = {
-    displayId: ++displaySerial,
-    handle: listener.handle,
+    listener,
+    owner: task?.frame,
+    sendId: task?.id,
     path: '/' + id,
     url: listener.url + '/' + id,
     mode,
     ...where,
     port: listener.port,
     source,
-    version: source?.version,
-    name,
+    name: source?.name || '',
     size: source?.size || 0,
     offset: 0,
     revision: 0,
@@ -995,10 +1150,17 @@ async function begin(mode, pick, ticket = generation) {
     checks: [],
     tmp: '.drop-' + id + '.part',
   }
+  await checkLocalAddress(s)
+  if (ticket !== generation) return
+  // A small upload can finish during discovery. Keep its receipt and acknowledgement link.
+  if (live?.saved !== received) return
+  if (occupied()) throw Error('正在传输，请稍后再试')
+  opening = null
+  if (polling) clearTimeout(polling)
+  listing = null
+  s.displayId = ++displaySerial
   live = s
   setupIssue = ''
-  await checkLocalAddress(s)
-  if (live !== s) return
   note = source ? '等待手机下载' : '等待扫码'
   expire(s, 3600000)
   async function updateNetwork() {
@@ -1031,24 +1193,40 @@ const reply = (body, status = 200) => ({
   body: JSON.stringify(body),
 })
 
+// A cancelled selection must release the UI immediately, even while its network
+// probe is pending. Only the selecting frame can supersede it.
+function cancelSelection(frame, id) {
+  if (!transition?.sharing || transition.frame !== frame || (id && id !== transition.id)) return
+  generation++
+  transition = null
+  discardListener()
+}
+
 async function command(action, ip, pick) {
+  // Reopening a healthy session can reuse its QR. Network polling stays active.
+  if (action === 'open' && live?.reach === 'reachable' && currentIP()) return refresh()
   if (action === 'stop') {
     await stop()
     await refresh()
     return
   }
+  const sharing = ['picked', 'direct', 'down'].includes(action)
+  const task = { action, sharing, frame: pick?.frame, id: pick?.sendId }
+  if (sharing && transition?.sharing && transition.frame === task.frame) {
+    if (task.id && task.id === transition.id) return
+    cancelSelection(task.frame)
+  }
   const ticket = generation
   if (transition) {
+    if (sharing && task.frame) return pickerError(task, '请稍后重试')
     if (action === 'apply') await refresh()
     return
   }
-  transition = true
+  transition = task
   if (['apply', 'open', 'up'].includes(action)) setupIssue = ''
   try {
-    if (action === 'apply') {
-      configuring = true
-      await applySetup(pick)
-    } else if (action === 'folder') await finder()
+    if (action === 'apply') await applySetup(pick)
+    else if (action === 'folder') await finder()
     else if (action === 'reveal' && typeof ip === 'string') await finder(ip)
     else if (action === 'clear') {
       const { root } = await locationSettings()
@@ -1057,9 +1235,8 @@ async function command(action, ip, pick) {
         'history',
         (await history()).filter((item) => item.root !== root),
       )
-    } else if (action === 'picked' || action === 'direct') await begin('down', pick)
-    else if ((action === 'open' && !live) || action === 'up' || action === 'down')
-      await begin(action === 'down' ? 'down' : 'up')
+    } else if (sharing) await begin('down', action === 'down' ? undefined : pick, ticket, task)
+    else if ((action === 'open' && !live) || action === 'up') await begin('up')
     else if (action === 'refresh' || action === 'open') {
       if (action === 'refresh') selected = ''
       await discover()
@@ -1070,19 +1247,14 @@ async function command(action, ip, pick) {
     }
   } catch (e) {
     if (ticket !== generation) return
-    if (action === 'direct')
-      await kettu.call(
-        'ui.postMessage',
-        { picker: { error: e.message || '无法发送文件' } },
-        { frame: pick.frame },
-      )
-    else if (action === 'apply') setupIssue = e.message || '检查失败，请重试'
+    if (sharing && task.frame && (task.id || action === 'direct'))
+      return pickerError(task, e.message || '无法发送文件')
+    if (action === 'apply') setupIssue = e.message || '检查失败，请重试'
     else note = e.message || '无法启动，请检查插件权限'
   } finally {
-    configuring = false
-    transition = false
+    if (transition === task) transition = null
   }
-  await refresh()
+  if (ticket === generation) await refresh()
 }
 kettu.on('action.run', async ({ action }) => {
   await command(action)
@@ -1103,23 +1275,22 @@ kettu.on('view.data', () => ({
 }))
 kettu.on('settings.changed', async ({ key } = {}) => {
   setupIssue = ''
+  const task = transition
+  if (task?.sharing) cancelSelection(task.frame)
   if (key === 'inbox') listing = null
-  if (
-    (key === 'outgoing' && (!live?.source || live.source.at || live.source.frame)) ||
-    (key === 'inbox' && live?.source && !live.source.at)
-  )
-    return refresh()
-  await stop()
+  const activeSetting = live?.source ? live.source.at?.setting : 'inbox'
+  if (!['inbox', 'outgoing'].includes(key) || key === activeSetting) await stop()
+  if (task?.sharing && task.frame && task.id) await pickerError(task, '设置已变化，请重新选择')
   await refresh()
 })
 kettu.on('ui.message', async ({ view, message, frame }) => {
+  if (view !== 'lab' || !message) return
   if (
-    view === 'lab' &&
     frame &&
-    ['listFiles', 'chooseFile', 'parent', 'moreFiles', 'closeFiles'].includes(message?.action)
+    ['listFiles', 'chooseFile', 'parent', 'moreFiles', 'closeFiles'].includes(message.action)
   )
     return directAction(frame, message)
-  if (view === 'lab' && message?.action === 'folders' && frame) {
+  if (message.action === 'folders' && frame) {
     // Only list immediate folders while the settings panel is open.
     const grant = await kettu.call('settings.get', 'inbox')
     if (!grant || grant !== message.grant) return
@@ -1131,21 +1302,19 @@ kettu.on('ui.message', async ({ view, message, frame }) => {
       await kettu.call('ui.postMessage', { folders, grant }, { frame })
     return
   }
-  if (view === 'lab' && message?.action === 'leave') {
+  if (message.action === 'leave') {
     if (live?.source?.frame === frame && frame && message.id === live.source.id) {
       await stop()
       await refresh()
     }
     return
   }
-  if (view === 'lab' && message?.action === 'slice') {
+  if (message.action === 'slice') {
     if (live?.slice && live.source.frame === frame && message.token === live.slice.token)
       live.slice.finish(message.data)
     return
   }
   if (
-    view !== 'lab' ||
-    !message ||
     ![
       'open',
       'apply',
@@ -1163,6 +1332,7 @@ kettu.on('ui.message', async ({ view, message, frame }) => {
     return
   await command(message.action, message.ip, {
     frame,
+    sendId: message.sendId,
     grant: message.grant,
     subdir: message.subdir,
     id: message.id,
@@ -1175,31 +1345,50 @@ kettu.on('network.request', async (r) => {
   const s = live
   if (!s || Date.now() >= s.until || !r.path.startsWith(s.path)) return reply('链接已失效', 404)
   const path = r.path.slice(s.path.length)
+  if (s.cancelling) return reply('正在取消发送，请稍后重试', 409)
   if (!path && r.method === 'GET')
     return {
       headers: { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY' },
       body: phone,
     }
-  if ((path === '/status' || path === '/resume') && r.method === 'GET')
+  const next = path === '/next' && r.method === 'POST' && !s.source
+  if (s.followup && r.headers['x-upload'] !== s.followup && path !== '/status')
+    return reply('请在原页面继续发送', 423)
+  if (next) {
+    const error = await nextUpload(s, r.headers)
+    if (error) return error
+  }
+  if (next || ((path === '/status' || path === '/resume') && r.method === 'GET')) {
+    const resume = path !== '/status' && !s.saved && !s.source
+    const candidate = resume && (await duplicate(s, r.headers))
+    if (s !== live) return reply('链接已失效', 410)
     return reply({
+      candidate: candidate || undefined,
       name: s.name,
       offset: s.offset,
       size: s.size,
       revision: s.revision,
-      ...(path === '/resume' && !s.saved && !s.source ? { checks: s.checks, key: s.key } : {}),
-      warning: s.warning || s.zip,
+      ...(resume ? { checks: s.checks, key: s.key } : {}),
       speed: s.speed,
       chunk,
       limit,
-      done: !!s.saved,
-      timing: s.saved ? timing(s) : undefined,
-      saved: s.saved || '',
+      ...(s.saved ? receipt(s, r.headers['x-upload']) : { done: false, saved: '' }),
       download: !!s.source,
     })
+  }
   if (path === '/file' && (r.method === 'GET' || r.method === 'HEAD') && s.source)
     return serveFile(s, r)
   if (r.method !== 'POST' || s.source) return reply('无效请求', 404)
-  if (configuring) return reply('正在应用设置，请重试', 503)
+  if (transition?.action === 'apply') return reply('正在应用设置，请重试', 503)
+  if (path === '/cancel') return cancelUpload(s, r.headers)
+  if (path === '/duplicate') {
+    const match = await duplicate(s, r.headers, true)
+    if (match && s === live && s.followup) {
+      expire(s, continueMs)
+      await refresh().catch(() => {})
+    }
+    return reply({ duplicate: match, remaining: match && s.followup ? continueMs : undefined })
+  }
   try {
     if (path === '/probe' || path === '/disk') return await probe(s, r, path)
     if (path !== '/part') return reply('无效请求', 404)
@@ -1221,4 +1410,4 @@ kettu.on('network.request', async (r) => {
   }
 })
 
-const phone="<!doctype html>\n<html lang=\"zh-CN\">\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n  <title>Kettu Drop</title>\n  <style>\n    :root {\n      color-scheme: light dark;\n      --bg: #f2f7f5;\n      --paper: #fff;\n      --ink: #142d29;\n      --sub: #576e68;\n      --accent: #07705e;\n      --soft: #d9f4e9;\n      --line: #dfebe6;\n      --warn: #a3461d;\n    }\n    @media (prefers-color-scheme: dark) {\n      :root {\n        --bg: #121917;\n        --paper: #1a2623;\n        --ink: #eff7f4;\n        --sub: #b1c5bf;\n        --accent: #7be2c3;\n        --soft: #23483d;\n        --line: #344b43;\n        --warn: #ffb17e;\n      }\n    }\n    * {\n      box-sizing: border-box;\n    }\n    [hidden],\n    :empty:is(#speed, #result, #resume-info) {\n      display: none !important;\n    }\n    body {\n      margin: 0;\n      background: var(--bg);\n      color: var(--ink);\n      font:\n        16px/1.55 -apple-system,\n        BlinkMacSystemFont,\n        'PingFang SC',\n        system-ui,\n        sans-serif;\n      padding: clamp(22px, 6vh, 70px) 5vw;\n      font-variant-numeric: tabular-nums;\n    }\n    main {\n      max-width: 430px;\n      margin: auto;\n    }\n    header {\n      display: flex;\n      align-items: center;\n      gap: 9px;\n      font-size: 18px;\n      font-weight: 680;\n      letter-spacing: -0.5px;\n      margin: 0 3px 22px;\n    }\n    #state {\n      margin-left: auto;\n      color: var(--sub);\n      font-size: 13px;\n      font-weight: 500;\n      letter-spacing: 0;\n    }\n    #state::before {\n      content: '';\n      display: inline-block;\n      width: 7px;\n      height: 7px;\n      border-radius: 50%;\n      background: currentColor;\n      margin-right: 7px;\n      vertical-align: 2px;\n    }\n    #state.connected {\n      color: var(--accent);\n    }\n    #info.error,\n    #hint.warning {\n      color: var(--warn);\n    }\n    section {\n      text-align: center;\n      padding: clamp(18px, 6vw, 32px);\n      border-radius: 23px;\n      background: var(--paper);\n      box-shadow: 0 6px 24px #0a362f06;\n      border: 1px solid var(--line);\n      overflow-wrap: anywhere;\n    }\n    #devices {\n      display: block;\n      margin: 8px auto 18px;\n      color: var(--accent);\n      width: 180px;\n      max-width: 100%;\n    }\n    #devices.download {\n      transform: scaleX(-1);\n    }\n    #success {\n      background: var(--soft);\n      color: var(--accent);\n      border-radius: 50%;\n      padding: 17px;\n      margin: 8px auto;\n    }\n    h1 {\n      font-size: 25px;\n      letter-spacing: -0.5px;\n      margin: 6px 0;\n      font-weight: 660;\n    }\n    p {\n      margin: 0;\n    }\n    #name,\n    #hint,\n    #info {\n      font-size: 14px;\n      color: var(--sub);\n    }\n    #name.file {\n      font-weight: 550;\n      color: var(--ink);\n    }\n    #info:not(:empty) {\n      margin-top: 8px;\n    }\n    #hint {\n      margin-top: 15px;\n      font-size: 13px;\n    }\n    progress {\n      width: 100%;\n      display: block;\n      appearance: none;\n      background: var(--line);\n      height: 8px;\n      margin: 20px 0 12px;\n      border-radius: 9px;\n      overflow: hidden;\n      border: none;\n      accent-color: var(--accent);\n    }\n    progress::-webkit-progress-bar {\n      background: var(--line);\n    }\n    progress::-webkit-progress-value {\n      background: var(--accent);\n      border-radius: 8px;\n    }\n    #speed {\n      font-size: 14px;\n      color: var(--accent);\n      margin-top: 5px;\n      font-weight: 600;\n    }\n    button {\n      display: block;\n      cursor: pointer;\n      color: #fff;\n      border: 0;\n      background: #087762;\n      font: inherit;\n      font-weight: 600;\n      min-height: 50px;\n      border-radius: 13px;\n      padding: 13px 12px;\n      margin: 25px 0 0;\n      width: 100%;\n    }\n    button:disabled {\n      opacity: 0.75;\n    }\n    #probe {\n      color: var(--accent);\n      background: transparent;\n      margin: 10px auto 0;\n      font-size: 14px;\n      width: fit-content;\n      min-height: 44px;\n    }\n    #result,\n    #timing,\n    #resume-info {\n      white-space: pre-line;\n      font-size: 13px;\n      font-variant-numeric: tabular-nums;\n      color: var(--sub);\n      margin: 12px auto 0;\n    }\n    #result,\n    #times {\n      background: var(--paper);\n      border-radius: 14px;\n      text-align: left;\n      padding: 16px 20px;\n      line-height: 1.9;\n    }\n    #result {\n      border: 1px solid var(--line);\n    }\n    summary {\n      cursor: pointer;\n      text-align: center;\n      padding: 8px;\n      color: var(--accent);\n    }\n  </style>\n  <main>\n    <header>\n      <svg aria-hidden=\"true\" viewBox=\"0 0 40 40\" width=\"30\" height=\"30\">\n        <rect width=\"40\" height=\"40\" rx=\"12\" fill=\"#087762\" />\n        <path\n          stroke=\"white\"\n          fill=\"none\"\n          stroke-linejoin=\"round\"\n          stroke-linecap=\"round\"\n          stroke-width=\"2.5\"\n          d=\"M13 28V10l-5 5m5-5 5 5m9-3v18l5-5m-5 5-5-5\"\n        />\n      </svg>\n      Kettu Drop\n      <span id=\"state\">连接中</span>\n    </header>\n    <section>\n      <svg\n        id=\"devices\"\n        aria-hidden=\"true\"\n        viewBox=\"0 0 180 90\"\n        fill=\"none\"\n        stroke=\"currentColor\"\n        stroke-linejoin=\"round\"\n        stroke-linecap=\"round\"\n        stroke-width=\"2\"\n      >\n        <circle cx=\"90\" cy=\"45\" r=\"44\" fill=\"var(--soft)\" stroke=\"none\" />\n        <rect x=\"16\" y=\"20\" width=\"30\" height=\"50\" rx=\"6\" fill=\"var(--paper)\" />\n        <path d=\"M28 25h6m-5 40h4\" />\n        <rect x=\"108\" y=\"27\" width=\"52\" height=\"35\" rx=\"4\" fill=\"var(--paper)\" />\n        <path d=\"M102 62h64q-1 6-7 6h-50q-6 0-7-6Z\" fill=\"var(--paper)\" />\n        <path d=\"M58 45h7m7 0h22m-7-7 7 7-7 7\" stroke-width=\"2.5\" />\n      </svg>\n      <svg\n        id=\"success\"\n        hidden\n        aria-hidden=\"true\"\n        viewBox=\"0 0 32 32\"\n        width=\"74\"\n        height=\"74\"\n        fill=\"none\"\n      >\n        <path\n          d=\"M5 16l7 7L27 8\"\n          stroke=\"currentColor\"\n          stroke-width=\"3\"\n          stroke-linecap=\"round\"\n          stroke-linejoin=\"round\"\n        />\n      </svg>\n      <h1>发送至 Mac</h1>\n      <p id=\"name\">单文件最大 8 GiB · 支持断点续传</p>\n      <progress hidden value=\"0\" max=\"100\" aria-label=\"发送进度\"></progress>\n      <p id=\"info\" role=\"status\"></p>\n      <div id=\"speed\"></div>\n      <input type=\"file\" hidden /><button disabled>选择文件并发送</button>\n      <p id=\"hint\">传输期间请保持页面在前台</p>\n      <div id=\"resume-info\"></div>\n    </section>\n    <button id=\"probe\" hidden>测速 · 约 10 MiB</button>\n    <div id=\"result\" role=\"status\"></div>\n    <details id=\"timing\" hidden>\n      <summary>分块耗时</summary>\n      <div id=\"times\"></div>\n    </details>\n  </main>\n  <script id=\"hash-code\">\n/*! @noble/hashes 1.8.0 · SHA-256 browser bundle\nThe MIT License (MIT)\n\nCopyright (c) 2022 Paul Miller (https://paulmillr.com)\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the “Software”), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.*/\n(() => {\n  // package/esm/utils.js\n  function isBytes(a) {\n    return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === \"Uint8Array\";\n  }\n  function abytes(b, ...lengths) {\n    if (!isBytes(b))\n      throw new Error(\"Uint8Array expected\");\n    if (lengths.length > 0 && !lengths.includes(b.length))\n      throw new Error(\"Uint8Array expected of length \" + lengths + \", got length=\" + b.length);\n  }\n  function aexists(instance, checkFinished = true) {\n    if (instance.destroyed)\n      throw new Error(\"Hash instance has been destroyed\");\n    if (checkFinished && instance.finished)\n      throw new Error(\"Hash#digest() has already been called\");\n  }\n  function aoutput(out, instance) {\n    abytes(out);\n    const min = instance.outputLen;\n    if (out.length < min) {\n      throw new Error(\"digestInto() expects output buffer of length at least \" + min);\n    }\n  }\n  function clean(...arrays) {\n    for (let i = 0; i < arrays.length; i++) {\n      arrays[i].fill(0);\n    }\n  }\n  function createView(arr) {\n    return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);\n  }\n  function rotr(word, shift) {\n    return word << 32 - shift | word >>> shift;\n  }\n  function utf8ToBytes(str) {\n    if (typeof str !== \"string\")\n      throw new Error(\"string expected\");\n    return new Uint8Array(new TextEncoder().encode(str));\n  }\n  function toBytes(data) {\n    if (typeof data === \"string\")\n      data = utf8ToBytes(data);\n    abytes(data);\n    return data;\n  }\n  var Hash = class {\n  };\n  function createHasher(hashCons) {\n    const hashC = (msg) => hashCons().update(toBytes(msg)).digest();\n    const tmp = hashCons();\n    hashC.outputLen = tmp.outputLen;\n    hashC.blockLen = tmp.blockLen;\n    hashC.create = () => hashCons();\n    return hashC;\n  }\n\n  // package/esm/_md.js\n  function setBigUint64(view, byteOffset, value, isLE) {\n    if (typeof view.setBigUint64 === \"function\")\n      return view.setBigUint64(byteOffset, value, isLE);\n    const _32n = BigInt(32);\n    const _u32_max = BigInt(4294967295);\n    const wh = Number(value >> _32n & _u32_max);\n    const wl = Number(value & _u32_max);\n    const h = isLE ? 4 : 0;\n    const l = isLE ? 0 : 4;\n    view.setUint32(byteOffset + h, wh, isLE);\n    view.setUint32(byteOffset + l, wl, isLE);\n  }\n  function Chi(a, b, c) {\n    return a & b ^ ~a & c;\n  }\n  function Maj(a, b, c) {\n    return a & b ^ a & c ^ b & c;\n  }\n  var HashMD = class extends Hash {\n    constructor(blockLen, outputLen, padOffset, isLE) {\n      super();\n      this.finished = false;\n      this.length = 0;\n      this.pos = 0;\n      this.destroyed = false;\n      this.blockLen = blockLen;\n      this.outputLen = outputLen;\n      this.padOffset = padOffset;\n      this.isLE = isLE;\n      this.buffer = new Uint8Array(blockLen);\n      this.view = createView(this.buffer);\n    }\n    update(data) {\n      aexists(this);\n      data = toBytes(data);\n      abytes(data);\n      const { view, buffer, blockLen } = this;\n      const len = data.length;\n      for (let pos = 0; pos < len; ) {\n        const take = Math.min(blockLen - this.pos, len - pos);\n        if (take === blockLen) {\n          const dataView = createView(data);\n          for (; blockLen <= len - pos; pos += blockLen)\n            this.process(dataView, pos);\n          continue;\n        }\n        buffer.set(data.subarray(pos, pos + take), this.pos);\n        this.pos += take;\n        pos += take;\n        if (this.pos === blockLen) {\n          this.process(view, 0);\n          this.pos = 0;\n        }\n      }\n      this.length += data.length;\n      this.roundClean();\n      return this;\n    }\n    digestInto(out) {\n      aexists(this);\n      aoutput(out, this);\n      this.finished = true;\n      const { buffer, view, blockLen, isLE } = this;\n      let { pos } = this;\n      buffer[pos++] = 128;\n      clean(this.buffer.subarray(pos));\n      if (this.padOffset > blockLen - pos) {\n        this.process(view, 0);\n        pos = 0;\n      }\n      for (let i = pos; i < blockLen; i++)\n        buffer[i] = 0;\n      setBigUint64(view, blockLen - 8, BigInt(this.length * 8), isLE);\n      this.process(view, 0);\n      const oview = createView(out);\n      const len = this.outputLen;\n      if (len % 4)\n        throw new Error(\"_sha2: outputLen should be aligned to 32bit\");\n      const outLen = len / 4;\n      const state = this.get();\n      if (outLen > state.length)\n        throw new Error(\"_sha2: outputLen bigger than state\");\n      for (let i = 0; i < outLen; i++)\n        oview.setUint32(4 * i, state[i], isLE);\n    }\n    digest() {\n      const { buffer, outputLen } = this;\n      this.digestInto(buffer);\n      const res = buffer.slice(0, outputLen);\n      this.destroy();\n      return res;\n    }\n    _cloneInto(to) {\n      to || (to = new this.constructor());\n      to.set(...this.get());\n      const { blockLen, buffer, length, finished, destroyed, pos } = this;\n      to.destroyed = destroyed;\n      to.finished = finished;\n      to.length = length;\n      to.pos = pos;\n      if (length % blockLen)\n        to.buffer.set(buffer);\n      return to;\n    }\n    clone() {\n      return this._cloneInto();\n    }\n  };\n  var SHA256_IV = /* @__PURE__ */ Uint32Array.from([\n    1779033703,\n    3144134277,\n    1013904242,\n    2773480762,\n    1359893119,\n    2600822924,\n    528734635,\n    1541459225\n  ]);\n\n  // package/esm/sha2.js\n  var SHA256_K = /* @__PURE__ */ Uint32Array.from([\n    1116352408,\n    1899447441,\n    3049323471,\n    3921009573,\n    961987163,\n    1508970993,\n    2453635748,\n    2870763221,\n    3624381080,\n    310598401,\n    607225278,\n    1426881987,\n    1925078388,\n    2162078206,\n    2614888103,\n    3248222580,\n    3835390401,\n    4022224774,\n    264347078,\n    604807628,\n    770255983,\n    1249150122,\n    1555081692,\n    1996064986,\n    2554220882,\n    2821834349,\n    2952996808,\n    3210313671,\n    3336571891,\n    3584528711,\n    113926993,\n    338241895,\n    666307205,\n    773529912,\n    1294757372,\n    1396182291,\n    1695183700,\n    1986661051,\n    2177026350,\n    2456956037,\n    2730485921,\n    2820302411,\n    3259730800,\n    3345764771,\n    3516065817,\n    3600352804,\n    4094571909,\n    275423344,\n    430227734,\n    506948616,\n    659060556,\n    883997877,\n    958139571,\n    1322822218,\n    1537002063,\n    1747873779,\n    1955562222,\n    2024104815,\n    2227730452,\n    2361852424,\n    2428436474,\n    2756734187,\n    3204031479,\n    3329325298\n  ]);\n  var SHA256_W = /* @__PURE__ */ new Uint32Array(64);\n  var SHA256 = class extends HashMD {\n    constructor(outputLen = 32) {\n      super(64, outputLen, 8, false);\n      this.A = SHA256_IV[0] | 0;\n      this.B = SHA256_IV[1] | 0;\n      this.C = SHA256_IV[2] | 0;\n      this.D = SHA256_IV[3] | 0;\n      this.E = SHA256_IV[4] | 0;\n      this.F = SHA256_IV[5] | 0;\n      this.G = SHA256_IV[6] | 0;\n      this.H = SHA256_IV[7] | 0;\n    }\n    get() {\n      const { A, B, C, D, E, F, G, H } = this;\n      return [A, B, C, D, E, F, G, H];\n    }\n    // prettier-ignore\n    set(A, B, C, D, E, F, G, H) {\n      this.A = A | 0;\n      this.B = B | 0;\n      this.C = C | 0;\n      this.D = D | 0;\n      this.E = E | 0;\n      this.F = F | 0;\n      this.G = G | 0;\n      this.H = H | 0;\n    }\n    process(view, offset) {\n      for (let i = 0; i < 16; i++, offset += 4)\n        SHA256_W[i] = view.getUint32(offset, false);\n      for (let i = 16; i < 64; i++) {\n        const W15 = SHA256_W[i - 15];\n        const W2 = SHA256_W[i - 2];\n        const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;\n        const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;\n        SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;\n      }\n      let { A, B, C, D, E, F, G, H } = this;\n      for (let i = 0; i < 64; i++) {\n        const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);\n        const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;\n        const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);\n        const T2 = sigma0 + Maj(A, B, C) | 0;\n        H = G;\n        G = F;\n        F = E;\n        E = D + T1 | 0;\n        D = C;\n        C = B;\n        B = A;\n        A = T1 + T2 | 0;\n      }\n      A = A + this.A | 0;\n      B = B + this.B | 0;\n      C = C + this.C | 0;\n      D = D + this.D | 0;\n      E = E + this.E | 0;\n      F = F + this.F | 0;\n      G = G + this.G | 0;\n      H = H + this.H | 0;\n      this.set(A, B, C, D, E, F, G, H);\n    }\n    roundClean() {\n      clean(SHA256_W);\n    }\n    destroy() {\n      this.set(0, 0, 0, 0, 0, 0, 0, 0);\n      clean(this.buffer);\n    }\n  };\n  var sha256 = /* @__PURE__ */ createHasher(() => new SHA256());\n\n  // entry.js\n  globalThis.dropHash = sha256;\n})();\n/*! noble-hashes - MIT License (c) 2022 Paul Miller (paulmillr.com) */\n\n// Shared by the phone page and its optional background worker. Send the exact\n// bytes we verified instead of making the browser read the file a second time.\nasync function blockDigest(bytes) {\n  const digest = globalThis.crypto?.subtle\n    ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))\n    : globalThis.dropHash(bytes)\n  return btoa(String.fromCharCode(...digest))\n}\nasync function prepareBlock(part) {\n  const body = new Uint8Array(await part.arrayBuffer())\n  const started = performance.now()\n  const hash = await blockDigest(body)\n  return { body, hash, elapsed: performance.now() - started }\n}\nif (typeof window === 'undefined') {\n  self.onmessage = async ({ data: { id, part, chunk } }) => {\n    try {\n      if (chunk) {\n        const bytes = new Uint8Array(await part.arrayBuffer()),\n          hashes = []\n        for (let i = 0; i < bytes.length; i += chunk)\n          hashes.push(await blockDigest(bytes.subarray(i, i + chunk)))\n        self.postMessage({ hashes })\n        return\n      }\n      const { body, hash, elapsed } = await prepareBlock(part)\n      self.postMessage({ id, body, hash, elapsed }, [body.buffer])\n    } catch {\n      self.postMessage({ id, failed: true })\n    }\n  }\n}\n\n</script>\n<script>\n// Validate the entire acknowledged prefix before sending any new bytes.\n// The worker reads at most four blocks and only returns their digests.\nasync function verifyPrefix(file, s, read, progress) {\n  const total = s.checks.length\n  if (\n    !Number.isSafeInteger(s.offset) ||\n    s.offset < 0 ||\n    s.offset > file.size ||\n    (s.offset < file.size && s.offset % s.chunk !== 0) ||\n    total !== Math.ceil(s.offset / s.chunk)\n  )\n    throw Error('续传进度异常，请重新扫码')\n  if (!total) return\n  const mismatch = Error('内容不匹配，请选择原文件')\n  const threads = Math.min(3, Math.floor((navigator.hardwareConcurrency || 4) / 2))\n  const pool = []\n  let url,\n    next = 0,\n    finished = 0,\n    closed = false\n  async function lane() {\n    const worker = new Worker(url)\n    const slot = { worker }\n    pool.push(slot)\n    while (!closed && next < total) {\n      const index = next,\n        count = Math.min(4, total - next)\n      next += count\n      const part = file.slice(index * s.chunk, Math.min(s.offset, next * s.chunk))\n      const hashes = await new Promise((resolve, reject) => {\n        const fail = () => reject(Error('后台校验不可用'))\n        slot.cancel = fail\n        slot.timeout = setTimeout(fail, 15000)\n        worker.onerror = worker.onmessageerror = fail\n        worker.onmessage = ({ data }) =>\n          Array.isArray(data?.hashes) && data.hashes.length === count\n            ? resolve(data.hashes)\n            : fail()\n        worker.postMessage({ part, chunk: s.chunk })\n      })\n      clearTimeout(slot.timeout)\n      for (let j = 0; j < count; j++) if (hashes[j] !== s.checks[index + j]) throw mismatch\n      finished += count\n      progress(finished, total)\n    }\n  }\n  if (total >= 16 && threads >= 2 && typeof Worker === 'function') {\n    try {\n      url = URL.createObjectURL(\n        new Blob([document.getElementById('hash-code').textContent], { type: 'text/javascript' }),\n      )\n      await Promise.all(Array.from({ length: threads }, lane))\n      if (finished === total) return\n    } catch (e) {\n      if (e === mismatch) throw e\n    } finally {\n      closed = true\n      for (const slot of pool) {\n        clearTimeout(slot.timeout)\n        slot.cancel?.()\n        slot.worker.terminate()\n      }\n      if (url) URL.revokeObjectURL(url)\n    }\n  }\n  // Worker startup, messaging, and reading can fail on mobile browsers.\n  // Recheck from zero rather than trusting any partial results.\n  for (let i = 0; i < total; i++) {\n    const part = file.slice(i * s.chunk, Math.min(s.offset, (i + 1) * s.chunk))\n    if ((await read(part)).hash !== s.checks[i]) throw mismatch\n    if (i % 8 === 0 || i === total - 1) progress(i + 1, total)\n  }\n}\n\n</script>\n  <script>\n    const $ = (q) => document.querySelector(q),\n      btn = $('button'),\n      input = $('input'),\n      bar = $('progress'),\n      info = $('#info'),\n      title = $('#name'),\n      hint = $('#hint')\n    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))\n    const path = location.pathname\n    const mb = (n) =>\n      n >= 1073741824\n        ? (n / 1073741824).toFixed(2) + ' GiB'\n        : n < 1024\n          ? Math.round(n) + ' B'\n          : n < 104858\n            ? (n / 1024).toFixed(1) + ' KiB'\n            : (n / 1048576).toFixed(1) + ' MiB'\n    const speed = $('#speed')\n    async function call(action, headers = {}, body = null) {\n      const ctrl = new AbortController(),\n        timer = setTimeout(() => ctrl.abort(), 40000)\n      try {\n        const r = await fetch(path + '/' + action, {\n          method: body ? 'POST' : 'GET',\n          headers,\n          body,\n          signal: ctrl.signal,\n        })\n        if (r.status === 404 || r.status === 410)\n          throw Object.assign(Error('链接已失效，请重新扫码'), { fatal: true })\n        const a = await r.json()\n        if (!r.ok) throw Object.assign(Error(a), { fatal: ![409, 422, 503].includes(r.status) })\n        return a\n      } finally {\n        clearTimeout(timer)\n      }\n    }\n    const probeButton = $('#probe'),\n      result = $('#result')\n    function report(test) {\n      if (!test) return\n      result.textContent = [\n        ['网络接收', test.net],\n        ['手机校验', test.phone],\n        ['Mac 校验', test.mac],\n        ['写入磁盘', test.disk],\n      ]\n        .filter(([, rate]) => rate > 0)\n        .map(([label, rate]) => label + '　' + mb(rate) + '/s')\n        .join('\\n')\n    }\n    async function measure() {\n      btn.disabled = probeButton.disabled = true\n      try {\n        const { chunk } = await call('status')\n        const bytes = new Uint8Array(chunk)\n        for (let i = 0; i < chunk; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536))\n        bytes[0] = 255\n        const sample = new Blob([bytes])\n        result.textContent = '正在测量上传速度…'\n        await call('probe', {}, sample)\n        const start = performance.now()\n        const rounds = Math.max(1, Math.round(((10 * 1048576) / chunk - 2) / 3))\n        async function stream() {\n          for (let i = 0; i < rounds; i++) await call('probe', {}, sample)\n        }\n        await Promise.all([stream(), stream(), stream()])\n        const net = Math.round((3000 * rounds * chunk) / Math.max(1, performance.now() - start))\n        result.textContent = '正在测量校验速度…'\n        await blockDigest(bytes)\n        const since = performance.now()\n        for (let i = 0; i < 8; i++) await blockDigest(bytes)\n        const phone = Math.round((8000 * chunk) / Math.max(1, performance.now() - since))\n        result.textContent = '正在测量 Mac 校验与写入速度…'\n        report(await call('disk', { 'X-Rate': String(net), 'X-Phone-Rate': String(phone) }, sample))\n      } catch (e) {\n        result.textContent = '测速未完成 · ' + e.message\n      } finally {\n        btn.disabled = probeButton.disabled = false\n      }\n    }\n    probeButton.onclick = measure\n    // LAN HTTP usually has no SubtleCrypto. Keep the JS fallback off the UI\n    // thread for large transfers, with the same algorithm when Workers fail.\n    function createReader(size) {\n      let worker,\n        seq = 0,\n        slow = 0,\n        closed = false\n      const pending = new Map()\n      function close() {\n        closed = true\n        worker?.terminate()\n        worker = null\n        for (const callback of pending.values()) callback(null)\n        pending.clear()\n      }\n      function startWorker() {\n        let url\n        try {\n          url = URL.createObjectURL(\n            new Blob([$('#hash-code').textContent], { type: 'text/javascript' }),\n          )\n          worker = new Worker(url)\n          worker.onmessage = ({ data }) => {\n            const callback = pending.get(data.id)\n            pending.delete(data.id)\n            callback?.(data.failed ? null : data)\n          }\n          worker.onerror = worker.onmessageerror = close\n        } catch {\n          close()\n        } finally {\n          if (url) URL.revokeObjectURL(url)\n        }\n      }\n      async function read(part) {\n        if (worker) {\n          const prepared = await new Promise((resolve) => {\n            const id = seq++\n            pending.set(id, resolve)\n            try {\n              worker.postMessage({ id, part })\n            } catch {\n              close()\n            }\n          })\n          if (prepared) return prepared\n        }\n        const block = await prepareBlock(part)\n        if (\n          !closed &&\n          !worker &&\n          size >= 4 * 1024 * 1024 &&\n          !globalThis.crypto?.subtle &&\n          typeof Worker === 'function' &&\n          block.elapsed >= 12 &&\n          ++slow === 2\n        )\n          startWorker()\n        return block\n      }\n      return { read, close }\n    }\n    async function upload(file, s, progress, ready) {\n      const reader = createReader(file.size)\n      try {\n        return await transfer(file, s, progress, ready, reader.read)\n      } finally {\n        reader.close()\n      }\n    }\n    async function transfer(file, s, progress, ready, read) {\n      const uploadId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>\n        b.toString(16).padStart(2, '0'),\n      ).join('')\n      const partAt = (pos) => file.slice(pos, pos + s.chunk)\n      const verifyStart = performance.now()\n      await verifyPrefix(file, s, read, (n, total) => {\n        info.textContent = '续传校验 · ' + Math.floor((100 * n) / total) + '%'\n      })\n      if (s.checks.length) {\n        const elapsed = performance.now() - verifyStart\n        $('#resume-info').textContent =\n          '已校验 ' +\n          mb(s.offset) +\n          ' · ' +\n          (elapsed < 1000\n            ? Math.max(1, Math.round(elapsed)) + ' ms'\n            : (elapsed / 1000).toFixed(1) + ' 秒')\n      }\n      ready()\n      let first = s.offset === 0 ? await read(partAt(0)) : null\n      const key = first?.hash || s.checks[0]\n      if (!key || (s.key && s.key !== key)) throw Error('请选择原文件')\n      let next = s.offset === file.size ? Math.floor((file.size - 1) / s.chunk) * s.chunk : s.offset\n      let width = 3,\n        good = 0,\n        stopped = false\n      let checksumMs = 0,\n        roundTripMs = 0,\n        replies = 0\n      const jobs = new Set()\n      async function send(pos) {\n        const part = partAt(pos)\n        const { body, hash, elapsed } = pos === 0 && first ? first : await read(part)\n        if (!pos) first = null\n        const headers = {\n          'Content-Type': 'application/octet-stream',\n          'X-Name': encodeURIComponent(file.name),\n          'X-Size': String(file.size),\n          'X-Upload': uploadId,\n          'X-Base': String(s.offset),\n          'X-Revision': String(s.revision),\n          'X-Offset': String(pos),\n          'X-SHA256': hash,\n          'X-File': key,\n          'X-Binary': '1',\n        }\n        // A 3-byte prefix forces binary handling without shifting Base64\n        // alignment. Reuse this immutable Blob for every retry.\n        const payload = new Blob([new Uint8Array([255, 0, 255]), body], {\n          type: 'application/octet-stream',\n        })\n        for (let i = 0; !stopped; i++) {\n          try {\n            const sent = performance.now()\n            const a = await call('part', headers, payload)\n            roundTripMs += performance.now() - sent\n            checksumMs += elapsed\n            replies++\n            if (a.done) a.client = { hash: checksumMs / replies, roundTrip: roundTripMs / replies }\n            if (a.offset < pos + part.size || a.offset > file.size) throw Error('确认位置有误')\n            if (i === 0 && ++good >= 3) {\n              width = Math.min(4, width + 1)\n              good = 0\n            }\n            return a\n          } catch (e) {\n            if (e.fatal || i >= 8) throw e\n            width = Math.max(1, width - 1)\n            good = 0\n            speed.textContent = '正在重连 · 进度已保留'\n            await wait(Math.min(6000, 350 * 2 ** i))\n          }\n        }\n      }\n      try {\n        while (next < file.size || jobs.size) {\n          while (jobs.size < width && next < file.size) {\n            const job = send(next).then(\n              (a) => ({ job, a }),\n              (error) => ({ job, error }),\n            )\n            jobs.add(job)\n            next += s.chunk\n          }\n          const { job, a, error } = await Promise.race(jobs)\n          jobs.delete(job)\n          if (error) throw error\n          if (progress(a)) return\n        }\n        const final = await call('status')\n        if (!progress(final)) throw Error('等待 Mac 保存，请检查桌面提示')\n      } finally {\n        stopped = true\n      }\n    }\n    function done(s) {\n      if (!s.done) return false\n      bar.value = 100\n      bar.hidden = btn.hidden = result.hidden = true\n      $('#devices').setAttribute('hidden', '')\n      $('#success').removeAttribute('hidden')\n      $('h1').textContent = '已送达'\n      title.classList.add('file')\n      hint.classList.toggle('warning', !!s.warning)\n      btn.disabled = true\n      btn.textContent = '已送达'\n      title.textContent = s.saved\n      info.textContent = '已保存到 Mac 收件目录'\n      hint.textContent = s.warning || '传输完成，可关闭页面。'\n      if (s.timing) {\n        $('#timing').hidden = false\n        $('#times').textContent =\n          [\n            ['手机校验', s.client?.hash],\n            ['请求往返', s.client?.roundTrip],\n            ['Mac 校验', s.timing.hash],\n            ['写入磁盘', s.timing.write],\n          ]\n            .filter(([, n]) => Number.isFinite(n))\n            .map(([label, n]) => label + '　' + n.toFixed(1) + ' ms')\n            .join('\\n') + '\\n每块平均耗时，往返已含 Mac 处理时间。'\n      }\n      probeButton.hidden = true\n      return true\n    }\n    async function run(f) {\n      btn.disabled = true\n      try {\n        $('#resume-info').textContent = ''\n        info.classList.remove('error')\n        info.textContent = ''\n        $('#state').textContent = '连接中'\n        $('#state').classList.remove('connected')\n        const s = await call(f ? 'resume' : 'status')\n        $('#state').textContent = '已连接'\n        $('#state').classList.add('connected')\n        title.classList.toggle('file', !!(s.name || f))\n        if (f && s.done) throw Error('此收件码已使用，请重新扫码')\n        if (done(s)) return\n        if (s.download) {\n          $('h1').textContent = '从 Mac 下载'\n          $('#devices').classList.add('download')\n          title.textContent = s.name\n          info.textContent = mb(s.size)\n          bar.hidden = true\n          btn.textContent = '下载到手机'\n          btn.disabled = false\n          btn.onclick = () => location.assign(path + '/file')\n          hint.textContent = '临时链接，请勿转发。'\n          return\n        }\n        result.hidden = !!(s.name || f)\n        report(s.speed)\n        probeButton.hidden = !!(s.name || f)\n        let offset = s.offset\n        function show() {\n          bar.hidden = false\n          bar.value = (100 * offset) / (s.size || f?.size || 1)\n          info.textContent =\n            '已确认 ' +\n            mb(offset) +\n            ' / ' +\n            mb(s.size || f.size) +\n            ' · ' +\n            Math.floor(bar.value) +\n            '%'\n        }\n        if (!f) {\n          btn.onclick = () => input.click()\n          if (s.name) {\n            $('h1').textContent = '继续发送'\n            hint.textContent = '选择原文件，校验后从断点继续'\n            title.textContent = s.name\n            show()\n          }\n          btn.textContent = s.name ? '选择原文件继续' : '选择文件并发送'\n          btn.disabled = false\n          return\n        }\n        if (!f.size || f.size > s.limit) throw Error('请选择 8 GiB 内的非空文件')\n        if (s.name && (f.name !== s.name || f.size !== s.size)) throw Error('文件名称或大小不符')\n        title.textContent = f.name\n        $('h1').textContent = '正在发送'\n        hint.textContent = '请保持页面在前台，中断后可选择原文件续传'\n        btn.hidden = true\n        show()\n        speed.textContent = ''\n        btn.textContent = '正在发送…'\n\n        let uploadStart,\n          start,\n          base = offset,\n          checkpoint = offset,\n          at,\n          rolling\n        await upload(\n          f,\n          s,\n          (a) => {\n            const t = performance.now()\n            if (!start) {\n              start = t\n              at = t\n              checkpoint = a.offset\n            }\n            offset = Math.max(offset, a.offset)\n            show()\n            const avg = (1000 * (offset - base)) / Math.max(1, t - uploadStart)\n            if (t - at >= 1200) {\n              rolling = ((offset - checkpoint) * 1000) / (t - at)\n              at = t\n              checkpoint = offset\n            }\n            const rate = rolling || avg\n            speed.textContent =\n              rate > 0\n                ? mb(rate) + '/s · 剩余约 ' + Math.ceil((f.size - offset) / rate) + ' 秒'\n                : '正在确认…'\n            if (done(a)) {\n              speed.textContent = avg > 0 ? '平均 ' + mb(avg) + '/s' : ''\n              return true\n            }\n          },\n          () => {\n            uploadStart = performance.now()\n          },\n        )\n      } catch (e) {\n        if (!$('#state').classList.contains('connected')) $('#state').textContent = '未连接'\n        $('h1').textContent = f ? '发送未完成' : '连接失败'\n        btn.hidden = false\n        info.classList.add('error')\n        info.textContent = e.message\n        speed.textContent = ''\n        btn.disabled = false\n        btn.textContent = f ? '选择原文件重试' : '重新连接'\n        btn.onclick = f ? () => input.click() : () => run()\n      }\n    }\n    btn.onclick = () => input.click()\n    input.onchange = () => {\n      const f = input.files[0]\n      input.value = ''\n      if (f) run(f)\n    }\n    run()\n  </script>\n</html>\n"
+const phone="<!doctype html>\n<html lang=\"zh-CN\">\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n  <title>Kettu Drop</title>\n  <style>\n    :root {\n      color-scheme: light dark;\n      --bg: #f2f7f5;\n      --paper: #fff;\n      --ink: #142d29;\n      --sub: #576e68;\n      --accent: #07705e;\n      --soft: #d9f4e9;\n      --line: #dfebe6;\n      --warn: #a3461d;\n    }\n    @media (prefers-color-scheme: dark) {\n      :root {\n        --bg: #121917;\n        --paper: #1a2623;\n        --ink: #eff7f4;\n        --sub: #b1c5bf;\n        --accent: #7be2c3;\n        --soft: #23483d;\n        --line: #344b43;\n        --warn: #ffb17e;\n      }\n    }\n    * {\n      box-sizing: border-box;\n    }\n    [hidden],\n    :empty:is(#speed, #result, #resume-info) {\n      display: none !important;\n    }\n    body {\n      margin: 0;\n      background: var(--bg);\n      color: var(--ink);\n      font:\n        16px/1.55 -apple-system,\n        BlinkMacSystemFont,\n        'PingFang SC',\n        system-ui,\n        sans-serif;\n      padding: clamp(22px, 6vh, 70px) 5vw;\n      font-variant-numeric: tabular-nums;\n    }\n    main {\n      max-width: 430px;\n      margin: auto;\n    }\n    header {\n      display: flex;\n      align-items: center;\n      gap: 9px;\n      font-size: 18px;\n      font-weight: 680;\n      letter-spacing: -0.5px;\n      margin: 0 3px 22px;\n    }\n    #state {\n      margin-left: auto;\n      color: var(--sub);\n      font-size: 13px;\n      font-weight: 500;\n      letter-spacing: 0;\n    }\n    #state::before {\n      content: '';\n      display: inline-block;\n      width: 7px;\n      height: 7px;\n      border-radius: 50%;\n      background: currentColor;\n      margin-right: 7px;\n      vertical-align: 2px;\n    }\n    #state.connected {\n      color: var(--accent);\n    }\n    #info.error,\n    #hint.warning {\n      color: var(--warn);\n    }\n    section {\n      text-align: center;\n      padding: clamp(18px, 6vw, 32px);\n      border-radius: 23px;\n      background: var(--paper);\n      box-shadow: 0 6px 24px #0a362f06;\n      border: 1px solid var(--line);\n      overflow-wrap: anywhere;\n    }\n    #devices {\n      display: block;\n      margin: 8px auto 18px;\n      color: var(--accent);\n      width: 180px;\n      max-width: 100%;\n    }\n    #devices.download {\n      transform: scaleX(-1);\n    }\n    #success {\n      background: var(--soft);\n      color: var(--accent);\n      border-radius: 50%;\n      padding: 17px;\n      margin: 8px auto;\n    }\n    h1 {\n      font-size: 25px;\n      letter-spacing: -0.5px;\n      margin: 6px 0;\n      font-weight: 660;\n    }\n    p {\n      margin: 0;\n    }\n    #name,\n    #hint,\n    #info {\n      font-size: 14px;\n      color: var(--sub);\n    }\n    #name.file {\n      font-weight: 550;\n      color: var(--ink);\n    }\n    #info:not(:empty) {\n      margin-top: 8px;\n    }\n    #hint {\n      margin-top: 15px;\n      font-size: 13px;\n    }\n    progress {\n      width: 100%;\n      display: block;\n      appearance: none;\n      background: var(--line);\n      height: 8px;\n      margin: 20px 0 12px;\n      border-radius: 9px;\n      overflow: hidden;\n      border: none;\n      accent-color: var(--accent);\n    }\n    progress::-webkit-progress-bar {\n      background: var(--line);\n    }\n    progress::-webkit-progress-value {\n      background: var(--accent);\n      border-radius: 8px;\n    }\n    #speed {\n      font-size: 14px;\n      color: var(--accent);\n      margin-top: 5px;\n      font-weight: 600;\n    }\n    button {\n      display: block;\n      cursor: pointer;\n      color: #fff;\n      border: 0;\n      background: #087762;\n      font: inherit;\n      font-weight: 600;\n      min-height: 50px;\n      border-radius: 13px;\n      padding: 13px 12px;\n      margin: 25px 0 0;\n      width: 100%;\n    }\n    button:disabled {\n      opacity: 0.75;\n    }\n    #again,\n    #probe {\n      color: var(--accent);\n      background: transparent;\n      margin: 10px auto 0;\n      font-size: 14px;\n      width: fit-content;\n      min-height: 44px;\n    }\n    #result,\n    #timing,\n    #resume-info {\n      white-space: pre-line;\n      font-size: 13px;\n      font-variant-numeric: tabular-nums;\n      color: var(--sub);\n      margin: 12px auto 0;\n    }\n    #result,\n    #times {\n      overflow-wrap: anywhere;\n      background: var(--paper);\n      border-radius: 14px;\n      text-align: left;\n      padding: 16px 20px;\n      line-height: 1.9;\n    }\n    #result {\n      border: 1px solid var(--line);\n    }\n    summary {\n      cursor: pointer;\n      text-align: center;\n      padding: 8px;\n      color: var(--accent);\n    }\n  </style>\n  <main>\n    <header>\n      <svg aria-hidden=\"true\" viewBox=\"0 0 40 40\" width=\"30\" height=\"30\">\n        <rect width=\"40\" height=\"40\" rx=\"12\" fill=\"#087762\" />\n        <path\n          stroke=\"white\"\n          fill=\"none\"\n          stroke-linejoin=\"round\"\n          stroke-linecap=\"round\"\n          stroke-width=\"2.5\"\n          d=\"M13 28V10l-5 5m5-5 5 5m9-3v18l5-5m-5 5-5-5\"\n        />\n      </svg>\n      Kettu Drop\n      <span id=\"state\">连接中</span>\n    </header>\n    <section>\n      <svg\n        id=\"devices\"\n        aria-hidden=\"true\"\n        viewBox=\"0 0 180 90\"\n        fill=\"none\"\n        stroke=\"currentColor\"\n        stroke-linejoin=\"round\"\n        stroke-linecap=\"round\"\n        stroke-width=\"2\"\n      >\n        <circle cx=\"90\" cy=\"45\" r=\"44\" fill=\"var(--soft)\" stroke=\"none\" />\n        <rect x=\"16\" y=\"20\" width=\"30\" height=\"50\" rx=\"6\" fill=\"var(--paper)\" />\n        <path d=\"M28 25h6m-5 40h4\" />\n        <rect x=\"108\" y=\"27\" width=\"52\" height=\"35\" rx=\"4\" fill=\"var(--paper)\" />\n        <path d=\"M102 62h64q-1 6-7 6h-50q-6 0-7-6Z\" fill=\"var(--paper)\" />\n        <path d=\"M58 45h7m7 0h22m-7-7 7 7-7 7\" stroke-width=\"2.5\" />\n      </svg>\n      <svg\n        id=\"success\"\n        hidden\n        aria-hidden=\"true\"\n        viewBox=\"0 0 32 32\"\n        width=\"74\"\n        height=\"74\"\n        fill=\"none\"\n      >\n        <path\n          d=\"M5 16l7 7L27 8\"\n          stroke=\"currentColor\"\n          stroke-width=\"3\"\n          stroke-linecap=\"round\"\n          stroke-linejoin=\"round\"\n        />\n      </svg>\n      <h1>发送至 Mac</h1>\n      <p id=\"name\">支持多选 · 单文件最大 8 GiB</p>\n      <progress hidden value=\"0\" max=\"100\" aria-label=\"发送进度\"></progress>\n      <p id=\"info\" role=\"status\"></p>\n      <div id=\"speed\"></div>\n      <input type=\"file\" multiple hidden /><button disabled>选择文件并发送</button>\n      <button id=\"again\" hidden>仍然发送</button>\n      <p id=\"hint\">传输期间请保持页面在前台</p>\n      <div id=\"resume-info\"></div>\n    </section>\n    <button id=\"probe\" hidden>测速 · 约 10 MiB</button>\n    <div id=\"result\" role=\"status\"></div>\n    <details id=\"timing\" hidden>\n      <summary>分块耗时</summary>\n      <div id=\"times\"></div>\n    </details>\n  </main>\n  <script id=\"hash-code\">\n/*! @noble/hashes 1.8.0 · SHA-256 browser bundle\nThe MIT License (MIT)\n\nCopyright (c) 2022 Paul Miller (https://paulmillr.com)\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the “Software”), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.*/\n(() => {\n  // package/esm/utils.js\n  function isBytes(a) {\n    return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === \"Uint8Array\";\n  }\n  function abytes(b, ...lengths) {\n    if (!isBytes(b))\n      throw new Error(\"Uint8Array expected\");\n    if (lengths.length > 0 && !lengths.includes(b.length))\n      throw new Error(\"Uint8Array expected of length \" + lengths + \", got length=\" + b.length);\n  }\n  function aexists(instance, checkFinished = true) {\n    if (instance.destroyed)\n      throw new Error(\"Hash instance has been destroyed\");\n    if (checkFinished && instance.finished)\n      throw new Error(\"Hash#digest() has already been called\");\n  }\n  function aoutput(out, instance) {\n    abytes(out);\n    const min = instance.outputLen;\n    if (out.length < min) {\n      throw new Error(\"digestInto() expects output buffer of length at least \" + min);\n    }\n  }\n  function clean(...arrays) {\n    for (let i = 0; i < arrays.length; i++) {\n      arrays[i].fill(0);\n    }\n  }\n  function createView(arr) {\n    return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);\n  }\n  function rotr(word, shift) {\n    return word << 32 - shift | word >>> shift;\n  }\n  function utf8ToBytes(str) {\n    if (typeof str !== \"string\")\n      throw new Error(\"string expected\");\n    return new Uint8Array(new TextEncoder().encode(str));\n  }\n  function toBytes(data) {\n    if (typeof data === \"string\")\n      data = utf8ToBytes(data);\n    abytes(data);\n    return data;\n  }\n  var Hash = class {\n  };\n  function createHasher(hashCons) {\n    const hashC = (msg) => hashCons().update(toBytes(msg)).digest();\n    const tmp = hashCons();\n    hashC.outputLen = tmp.outputLen;\n    hashC.blockLen = tmp.blockLen;\n    hashC.create = () => hashCons();\n    return hashC;\n  }\n\n  // package/esm/_md.js\n  function setBigUint64(view, byteOffset, value, isLE) {\n    if (typeof view.setBigUint64 === \"function\")\n      return view.setBigUint64(byteOffset, value, isLE);\n    const _32n = BigInt(32);\n    const _u32_max = BigInt(4294967295);\n    const wh = Number(value >> _32n & _u32_max);\n    const wl = Number(value & _u32_max);\n    const h = isLE ? 4 : 0;\n    const l = isLE ? 0 : 4;\n    view.setUint32(byteOffset + h, wh, isLE);\n    view.setUint32(byteOffset + l, wl, isLE);\n  }\n  function Chi(a, b, c) {\n    return a & b ^ ~a & c;\n  }\n  function Maj(a, b, c) {\n    return a & b ^ a & c ^ b & c;\n  }\n  var HashMD = class extends Hash {\n    constructor(blockLen, outputLen, padOffset, isLE) {\n      super();\n      this.finished = false;\n      this.length = 0;\n      this.pos = 0;\n      this.destroyed = false;\n      this.blockLen = blockLen;\n      this.outputLen = outputLen;\n      this.padOffset = padOffset;\n      this.isLE = isLE;\n      this.buffer = new Uint8Array(blockLen);\n      this.view = createView(this.buffer);\n    }\n    update(data) {\n      aexists(this);\n      data = toBytes(data);\n      abytes(data);\n      const { view, buffer, blockLen } = this;\n      const len = data.length;\n      for (let pos = 0; pos < len; ) {\n        const take = Math.min(blockLen - this.pos, len - pos);\n        if (take === blockLen) {\n          const dataView = createView(data);\n          for (; blockLen <= len - pos; pos += blockLen)\n            this.process(dataView, pos);\n          continue;\n        }\n        buffer.set(data.subarray(pos, pos + take), this.pos);\n        this.pos += take;\n        pos += take;\n        if (this.pos === blockLen) {\n          this.process(view, 0);\n          this.pos = 0;\n        }\n      }\n      this.length += data.length;\n      this.roundClean();\n      return this;\n    }\n    digestInto(out) {\n      aexists(this);\n      aoutput(out, this);\n      this.finished = true;\n      const { buffer, view, blockLen, isLE } = this;\n      let { pos } = this;\n      buffer[pos++] = 128;\n      clean(this.buffer.subarray(pos));\n      if (this.padOffset > blockLen - pos) {\n        this.process(view, 0);\n        pos = 0;\n      }\n      for (let i = pos; i < blockLen; i++)\n        buffer[i] = 0;\n      setBigUint64(view, blockLen - 8, BigInt(this.length * 8), isLE);\n      this.process(view, 0);\n      const oview = createView(out);\n      const len = this.outputLen;\n      if (len % 4)\n        throw new Error(\"_sha2: outputLen should be aligned to 32bit\");\n      const outLen = len / 4;\n      const state = this.get();\n      if (outLen > state.length)\n        throw new Error(\"_sha2: outputLen bigger than state\");\n      for (let i = 0; i < outLen; i++)\n        oview.setUint32(4 * i, state[i], isLE);\n    }\n    digest() {\n      const { buffer, outputLen } = this;\n      this.digestInto(buffer);\n      const res = buffer.slice(0, outputLen);\n      this.destroy();\n      return res;\n    }\n    _cloneInto(to) {\n      to || (to = new this.constructor());\n      to.set(...this.get());\n      const { blockLen, buffer, length, finished, destroyed, pos } = this;\n      to.destroyed = destroyed;\n      to.finished = finished;\n      to.length = length;\n      to.pos = pos;\n      if (length % blockLen)\n        to.buffer.set(buffer);\n      return to;\n    }\n    clone() {\n      return this._cloneInto();\n    }\n  };\n  var SHA256_IV = /* @__PURE__ */ Uint32Array.from([\n    1779033703,\n    3144134277,\n    1013904242,\n    2773480762,\n    1359893119,\n    2600822924,\n    528734635,\n    1541459225\n  ]);\n\n  // package/esm/sha2.js\n  var SHA256_K = /* @__PURE__ */ Uint32Array.from([\n    1116352408,\n    1899447441,\n    3049323471,\n    3921009573,\n    961987163,\n    1508970993,\n    2453635748,\n    2870763221,\n    3624381080,\n    310598401,\n    607225278,\n    1426881987,\n    1925078388,\n    2162078206,\n    2614888103,\n    3248222580,\n    3835390401,\n    4022224774,\n    264347078,\n    604807628,\n    770255983,\n    1249150122,\n    1555081692,\n    1996064986,\n    2554220882,\n    2821834349,\n    2952996808,\n    3210313671,\n    3336571891,\n    3584528711,\n    113926993,\n    338241895,\n    666307205,\n    773529912,\n    1294757372,\n    1396182291,\n    1695183700,\n    1986661051,\n    2177026350,\n    2456956037,\n    2730485921,\n    2820302411,\n    3259730800,\n    3345764771,\n    3516065817,\n    3600352804,\n    4094571909,\n    275423344,\n    430227734,\n    506948616,\n    659060556,\n    883997877,\n    958139571,\n    1322822218,\n    1537002063,\n    1747873779,\n    1955562222,\n    2024104815,\n    2227730452,\n    2361852424,\n    2428436474,\n    2756734187,\n    3204031479,\n    3329325298\n  ]);\n  var SHA256_W = /* @__PURE__ */ new Uint32Array(64);\n  var SHA256 = class extends HashMD {\n    constructor(outputLen = 32) {\n      super(64, outputLen, 8, false);\n      this.A = SHA256_IV[0] | 0;\n      this.B = SHA256_IV[1] | 0;\n      this.C = SHA256_IV[2] | 0;\n      this.D = SHA256_IV[3] | 0;\n      this.E = SHA256_IV[4] | 0;\n      this.F = SHA256_IV[5] | 0;\n      this.G = SHA256_IV[6] | 0;\n      this.H = SHA256_IV[7] | 0;\n    }\n    get() {\n      const { A, B, C, D, E, F, G, H } = this;\n      return [A, B, C, D, E, F, G, H];\n    }\n    // prettier-ignore\n    set(A, B, C, D, E, F, G, H) {\n      this.A = A | 0;\n      this.B = B | 0;\n      this.C = C | 0;\n      this.D = D | 0;\n      this.E = E | 0;\n      this.F = F | 0;\n      this.G = G | 0;\n      this.H = H | 0;\n    }\n    process(view, offset) {\n      for (let i = 0; i < 16; i++, offset += 4)\n        SHA256_W[i] = view.getUint32(offset, false);\n      for (let i = 16; i < 64; i++) {\n        const W15 = SHA256_W[i - 15];\n        const W2 = SHA256_W[i - 2];\n        const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;\n        const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;\n        SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;\n      }\n      let { A, B, C, D, E, F, G, H } = this;\n      for (let i = 0; i < 64; i++) {\n        const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);\n        const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;\n        const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);\n        const T2 = sigma0 + Maj(A, B, C) | 0;\n        H = G;\n        G = F;\n        F = E;\n        E = D + T1 | 0;\n        D = C;\n        C = B;\n        B = A;\n        A = T1 + T2 | 0;\n      }\n      A = A + this.A | 0;\n      B = B + this.B | 0;\n      C = C + this.C | 0;\n      D = D + this.D | 0;\n      E = E + this.E | 0;\n      F = F + this.F | 0;\n      G = G + this.G | 0;\n      H = H + this.H | 0;\n      this.set(A, B, C, D, E, F, G, H);\n    }\n    roundClean() {\n      clean(SHA256_W);\n    }\n    destroy() {\n      this.set(0, 0, 0, 0, 0, 0, 0, 0);\n      clean(this.buffer);\n    }\n  };\n  var sha256 = /* @__PURE__ */ createHasher(() => new SHA256());\n\n  // entry.js\n  globalThis.dropHash = sha256;\n})();\n/*! noble-hashes - MIT License (c) 2022 Paul Miller (paulmillr.com) */\n\n// Shared by the phone page and its optional background worker. Send the exact\n// bytes we verified instead of making the browser read the file a second time.\nasync function blockDigest(bytes) {\n  const digest = globalThis.crypto?.subtle\n    ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))\n    : globalThis.dropHash(bytes)\n  return btoa(String.fromCharCode(...digest))\n}\nasync function prepareBlock(part) {\n  const body = new Uint8Array(await part.arrayBuffer())\n  const started = performance.now()\n  const hash = await blockDigest(body)\n  return { body, hash, elapsed: performance.now() - started }\n}\nif (typeof window === 'undefined') {\n  self.onmessage = async ({ data: { id, part, chunk } }) => {\n    try {\n      if (chunk) {\n        const bytes = new Uint8Array(await part.arrayBuffer()),\n          hashes = []\n        for (let i = 0; i < bytes.length; i += chunk)\n          hashes.push(await blockDigest(bytes.subarray(i, i + chunk)))\n        self.postMessage({ hashes })\n        return\n      }\n      const { body, hash, elapsed } = await prepareBlock(part)\n      self.postMessage({ id, body, hash, elapsed }, [body.buffer])\n    } catch {\n      self.postMessage({ id, failed: true })\n    }\n  }\n}\n\n</script>\n<script>\n// Validate the entire acknowledged prefix before sending any new bytes.\n// The worker reads at most four blocks and only returns their digests.\nasync function verifyPrefix(file, s, read, progress) {\n  const total = s.checks.length\n  if (\n    !Number.isSafeInteger(s.offset) ||\n    s.offset < 0 ||\n    s.offset > file.size ||\n    (s.offset < file.size && s.offset % s.chunk !== 0) ||\n    total !== Math.ceil(s.offset / s.chunk)\n  )\n    throw Error('续传进度异常，请重新扫码')\n  if (!total) return\n  const mismatch = Error('内容不匹配，请选择原文件')\n  await scanBlocks(\n    file,\n    s.offset,\n    s.chunk,\n    0,\n    read,\n    progress,\n    (i, hash) => {\n      if (hash !== s.checks[i]) throw mismatch\n    },\n    mismatch,\n  )\n}\n\n// Same manifest as the Mac: hash the ordered, fixed-width Base64 block digests.\n// The first block is already available from the candidate lookup.\nasync function fileDigest(file, chunk, first, read, progress) {\n  const hashes = [first]\n  await scanBlocks(file, file.size, chunk, 1, read, progress, (i, hash) => {\n    hashes[i] = hash\n  })\n  if (hashes.length !== Math.ceil(file.size / chunk) || hashes.includes(undefined))\n    throw Error('校验未完成')\n  return blockDigest(new TextEncoder().encode(hashes.join('')))\n}\n\nasync function scanBlocks(file, end, chunk, skip, read, progress, accept, mismatch) {\n  const total = Math.ceil(end / chunk)\n  if (total === skip) return\n  const threads = Math.min(3, Math.floor((navigator.hardwareConcurrency || 4) / 2))\n  const pool = []\n  let url,\n    next = skip,\n    finished = skip,\n    closed = false\n  async function lane() {\n    const worker = new Worker(url)\n    const slot = { worker }\n    pool.push(slot)\n    while (!closed && next < total) {\n      const index = next,\n        count = Math.min(4, total - next)\n      next += count\n      const part = file.slice(index * chunk, Math.min(end, next * chunk))\n      const hashes = await new Promise((resolve, reject) => {\n        const fail = () => reject(Error('后台校验不可用'))\n        slot.cancel = fail\n        slot.timeout = setTimeout(fail, 15000)\n        worker.onerror = worker.onmessageerror = fail\n        worker.onmessage = ({ data }) =>\n          Array.isArray(data?.hashes) && data.hashes.length === count\n            ? resolve(data.hashes)\n            : fail()\n        worker.postMessage({ part, chunk })\n      })\n      clearTimeout(slot.timeout)\n      for (let j = 0; j < count; j++) accept(index + j, hashes[j])\n      finished += count\n      progress(finished, total)\n    }\n  }\n  if (total >= 16 && threads >= 2 && typeof Worker === 'function') {\n    try {\n      url = URL.createObjectURL(\n        new Blob([document.getElementById('hash-code').textContent], { type: 'text/javascript' }),\n      )\n      await Promise.all(Array.from({ length: threads }, lane))\n      if (finished === total) return\n    } catch (e) {\n      if (mismatch && e === mismatch) throw e\n    } finally {\n      closed = true\n      for (const slot of pool) {\n        clearTimeout(slot.timeout)\n        slot.cancel?.()\n        slot.worker.terminate()\n      }\n      if (url) URL.revokeObjectURL(url)\n    }\n  }\n  // Worker startup, messaging, and reading can fail on mobile browsers.\n  // Recheck the entire requested range on the main thread.\n  for (let i = skip; i < total; i++) {\n    const part = file.slice(i * chunk, Math.min(end, (i + 1) * chunk))\n    accept(i, (await read(part)).hash)\n    if (i % 8 === 0 || i === total - 1) progress(i + 1, total)\n  }\n}\n\n</script>\n  <script>\n    const $ = (q) => document.querySelector(q),\n      btn = $('button'),\n      again = $('#again'),\n      input = $('input'),\n      bar = $('progress'),\n      info = $('#info'),\n      title = $('#name'),\n      hint = $('#hint')\n    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))\n    const path = location.pathname\n    const mb = (n) =>\n      n >= 1073741824\n        ? (n / 1073741824).toFixed(2) + ' GiB'\n        : n < 1024\n          ? Math.round(n) + ' B'\n          : n < 104858\n            ? (n / 1024).toFixed(1) + ' KiB'\n            : (n / 1048576).toFixed(1) + ' MiB'\n    const speed = $('#speed')\n    async function call(action, headers = {}, body = null, signal) {\n      signal?.throwIfAborted()\n      const ctrl = new AbortController(),\n        abort = () => ctrl.abort(),\n        timer = setTimeout(abort, action === 'cancel' ? 8000 : 40000)\n      signal?.addEventListener('abort', abort)\n      try {\n        const r = await fetch(path + '/' + action, {\n          method: body ? 'POST' : 'GET',\n          cache: 'no-store',\n          headers,\n          body,\n          signal: ctrl.signal,\n        })\n        if (r.status === 404 || r.status === 410)\n          throw Object.assign(Error('链接已失效，请重新扫码'), { fatal: true, expired: true })\n        const a = await r.json()\n        if (!r.ok) throw Object.assign(Error(a), { fatal: ![409, 422, 503].includes(r.status) })\n        return a\n      } finally {\n        clearTimeout(timer)\n        signal?.removeEventListener('abort', abort)\n      }\n    }\n    const probeButton = $('#probe'),\n      result = $('#result')\n    function report(test) {\n      if (!test) return\n      result.textContent = [\n        ['网络接收', test.net],\n        ['手机校验', test.phone],\n        ['Mac 校验', test.mac],\n        ['写入磁盘', test.disk],\n      ]\n        .filter(([, rate]) => rate > 0)\n        .map(([label, rate]) => label + '　' + mb(rate) + '/s')\n        .join('\\n')\n    }\n    async function measure() {\n      btn.disabled = probeButton.disabled = true\n      try {\n        const { chunk } = await call('status')\n        const bytes = new Uint8Array(chunk)\n        for (let i = 0; i < chunk; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536))\n        bytes[0] = 255\n        const sample = new Blob([bytes])\n        result.textContent = '正在测量上传速度…'\n        await call('probe', {}, sample)\n        const start = performance.now()\n        const rounds = Math.max(1, Math.round(((10 * 1048576) / chunk - 2) / 3))\n        async function stream() {\n          for (let i = 0; i < rounds; i++) await call('probe', {}, sample)\n        }\n        await Promise.all([stream(), stream(), stream()])\n        const net = Math.round((3000 * rounds * chunk) / Math.max(1, performance.now() - start))\n        result.textContent = '正在测量校验速度…'\n        await blockDigest(bytes)\n        const since = performance.now()\n        for (let i = 0; i < 8; i++) await blockDigest(bytes)\n        const phone = Math.round((8000 * chunk) / Math.max(1, performance.now() - since))\n        result.textContent = '正在测量 Mac 校验与写入速度…'\n        report(await call('disk', { 'X-Rate': String(net), 'X-Phone-Rate': String(phone) }, sample))\n      } catch (e) {\n        result.textContent = '测速未完成 · ' + e.message\n      } finally {\n        btn.disabled = probeButton.disabled = false\n      }\n    }\n    probeButton.onclick = measure\n    // LAN HTTP usually has no SubtleCrypto. Keep the JS fallback off the UI\n    // thread for large transfers, with the same algorithm when Workers fail.\n    function createReader(size) {\n      let worker,\n        seq = 0,\n        slow = 0,\n        closed = false\n      const pending = new Map()\n      function close() {\n        closed = true\n        worker?.terminate()\n        worker = null\n        for (const callback of pending.values()) callback(null)\n        pending.clear()\n      }\n      function startWorker() {\n        let url\n        try {\n          url = URL.createObjectURL(\n            new Blob([$('#hash-code').textContent], { type: 'text/javascript' }),\n          )\n          worker = new Worker(url)\n          worker.onmessage = ({ data }) => {\n            const callback = pending.get(data.id)\n            pending.delete(data.id)\n            callback?.(data.failed ? null : data)\n          }\n          worker.onerror = worker.onmessageerror = close\n        } catch {\n          close()\n        } finally {\n          if (url) URL.revokeObjectURL(url)\n        }\n      }\n      async function read(part) {\n        if (worker) {\n          const prepared = await new Promise((resolve) => {\n            const id = seq++\n            pending.set(id, resolve)\n            try {\n              worker.postMessage({ id, part })\n            } catch {\n              close()\n            }\n          })\n          if (prepared) return prepared\n        }\n        const block = await prepareBlock(part)\n        if (\n          !closed &&\n          !worker &&\n          size >= 4 * 1024 * 1024 &&\n          !globalThis.crypto?.subtle &&\n          typeof Worker === 'function' &&\n          block.elapsed >= 12 &&\n          ++slow === 2\n        )\n          startWorker()\n        return block\n      }\n      return { read, close }\n    }\n    const uploadId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>\n      b.toString(16).padStart(2, '0'),\n    ).join('')\n    async function upload(file, s, progress, ready, first, signal) {\n      const reader = createReader(file.size)\n      signal.addEventListener('abort', reader.close)\n      try {\n        return await transfer(file, s, progress, ready, reader.read, first, signal)\n      } finally {\n        reader.close()\n      }\n    }\n    async function transfer(file, s, progress, ready, read, first, signal) {\n      const partAt = (pos) => file.slice(pos, pos + s.chunk)\n      const verifyStart = performance.now()\n      await verifyPrefix(file, s, read, (n, total) => {\n        signal.throwIfAborted()\n        info.textContent = '续传校验 · ' + Math.floor((100 * n) / total) + '%'\n      })\n      signal.throwIfAborted()\n      if (s.checks.length) {\n        const elapsed = performance.now() - verifyStart\n        $('#resume-info').textContent =\n          '已校验 ' +\n          mb(s.offset) +\n          ' · ' +\n          (elapsed < 1000\n            ? Math.max(1, Math.round(elapsed)) + ' ms'\n            : (elapsed / 1000).toFixed(1) + ' 秒')\n      }\n      ready()\n      if (!first && !s.offset) first = await read(partAt(0))\n      const key = first?.hash || s.checks[0]\n      if (!key || (s.key && s.key !== key)) throw Error('请选择原文件')\n      let next = s.offset === file.size ? Math.floor((file.size - 1) / s.chunk) * s.chunk : s.offset\n      let width = 3,\n        good = 0,\n        stopped = false\n      let checksumMs = 0,\n        roundTripMs = 0,\n        replies = 0\n      const jobs = new Set()\n      async function send(pos) {\n        const part = partAt(pos)\n        const { body, hash, elapsed } = pos === 0 && first ? first : await read(part)\n        if (!pos) first = null\n        const headers = {\n          'Content-Type': 'application/octet-stream',\n          'X-Name': encodeURIComponent(file.name),\n          'X-Size': String(file.size),\n          'X-Upload': uploadId,\n          'X-Base': String(s.offset),\n          'X-Revision': String(s.revision),\n          'X-Offset': String(pos),\n          'X-SHA256': hash,\n          'X-File': key,\n          'X-Binary': '1',\n        }\n        // A 3-byte prefix forces binary handling without shifting Base64\n        // alignment. Reuse this immutable Blob for every retry.\n        const payload = new Blob([new Uint8Array([255, 0, 255]), body], {\n          type: 'application/octet-stream',\n        })\n        for (let i = 0; !stopped; i++) {\n          try {\n            const sent = performance.now()\n            const a = await call('part', headers, payload, signal)\n            roundTripMs += performance.now() - sent\n            checksumMs += elapsed\n            replies++\n            if (a.done) a.client = { hash: checksumMs / replies, roundTrip: roundTripMs / replies }\n            if (a.offset < pos + part.size || a.offset > file.size) throw Error('确认位置有误')\n            if (i === 0 && ++good >= 3) {\n              width = Math.min(4, width + 1)\n              good = 0\n            }\n            return a\n          } catch (e) {\n            if (signal.aborted || stopped || e.fatal || i >= 8) throw e\n            width = Math.max(1, width - 1)\n            good = 0\n            speed.textContent = '正在重连 · 进度已保留'\n            await wait(Math.min(6000, 350 * 2 ** i))\n          }\n        }\n      }\n      try {\n        while (next < file.size || jobs.size) {\n          while (jobs.size < width && next < file.size) {\n            const job = send(next).then(\n              (a) => ({ job, a }),\n              (error) => ({ job, error }),\n            )\n            jobs.add(job)\n            next += s.chunk\n          }\n          const { job, a, error } = await Promise.race(jobs)\n          signal.throwIfAborted()\n          jobs.delete(job)\n          if (error) throw error\n          if (progress(a)) return\n        }\n        const final = await call('status', { 'X-Upload': uploadId }, null, signal)\n        signal.throwIfAborted()\n        if (!progress(final)) throw Error('等待 Mac 保存，请检查桌面提示')\n      } finally {\n        stopped = true\n      }\n    }\n    let receiptTimer\n    function complete(remaining, warning) {\n      bar.value = 100\n      bar.hidden = btn.hidden = result.hidden = again.hidden = true\n      again.onclick = null\n      probeButton.hidden = true\n      $('#devices').setAttribute('hidden', '')\n      $('#success').removeAttribute('hidden')\n      title.classList.add('file')\n      hint.classList.toggle('warning', !!warning)\n      hint.textContent = warning || (remaining ? '10 分钟内可继续发送' : '可关闭页面')\n      if (remaining !== 0) {\n        btn.hidden = btn.disabled = false\n        btn.textContent = '继续发送'\n        btn.onclick = () => pick()\n      }\n      if (remaining) {\n        receiptTimer = setTimeout(() => {\n          btn.hidden = true\n          $('#state').textContent = '已过期'\n          $('#state').classList.remove('connected')\n          if (!warning) hint.textContent = '请重新扫码发送'\n        }, remaining)\n      }\n    }\n    function done(s, batch) {\n      if (!s.done) return false\n      previous.revision = s.revision\n      previous.next = s.remaining > 0\n      if (batch) return true\n      complete(s.remaining, s.warning)\n      $('h1').textContent = '已送达'\n      title.textContent = s.saved\n      info.textContent = mb(s.size) + ' · 已保存到 Mac'\n      if (s.timing) {\n        $('#timing').hidden = false\n        $('#timing summary').textContent = '分块耗时'\n        $('#times').textContent =\n          [\n            ['手机校验', s.client?.hash],\n            ['请求往返', s.client?.roundTrip],\n            ['Mac 校验', s.timing.hash],\n            ['写入磁盘', s.timing.write],\n          ]\n            .filter(([, n]) => Number.isFinite(n))\n            .map(([label, n]) => label + '　' + n.toFixed(1) + ' ms')\n            .join('\\n') + '\\n每块平均耗时，往返已含 Mac 处理时间。'\n      }\n      return true\n    }\n    let previous,\n      switching = false\n    async function checkDuplicate(file, s, headers, first, signal, position) {\n      $('h1').textContent = '正在核对文件' + position\n      info.textContent = '核对内容中…'\n      bar.hidden = true\n      const reader = createReader(file.size)\n      try {\n        const digest = await fileDigest(file, s.chunk, first.hash, reader.read, (n, total) => {\n          signal.throwIfAborted()\n          info.textContent = '内容校验 · ' + Math.floor((n * 100) / total) + '%'\n        })\n        const answer = await call(\n          'duplicate',\n          { ...headers, 'X-Revision': String(s.revision), 'X-Digest': digest },\n          '1',\n          signal,\n        )\n        if (answer.duplicate) return { ...answer.duplicate, remaining: answer.remaining }\n      } catch {\n        // A cache miss or a failed check must not prevent the actual upload.\n        return null\n      } finally {\n        reader.close()\n      }\n    }\n    function showDuplicate(file, match) {\n      $('h1').textContent = '文件已存在'\n      title.textContent = match.name + ' · ' + mb(file.size)\n      info.textContent = 'Mac 已有相同内容，已跳过上传'\n      hint.textContent = match.warning || '仍然发送会另存一份，原文件不变。'\n      hint.classList.toggle('warning', !!match.warning)\n      btn.textContent = '选择其他文件'\n      btn.onclick = () => pick()\n      btn.hidden = btn.disabled = false\n      secondary('仍然发送', () => run(file, true))\n    }\n    function secondary(label, action) {\n      again.textContent = label\n      again.onclick = action\n      again.hidden = false\n    }\n    function pick(replace = false, single = false) {\n      switching = replace\n      input.multiple = !single\n      input.click()\n    }\n    input.onchange = () => {\n      const files = Array.from(input.files)\n      input.value = ''\n      const replace = switching\n      switching = false\n      if (files.length > 1)\n        return sendBatch({ files, replace, rows: [], saved: 0, skipped: 0, bytes: 0 })\n      if (files.length) return run(files[0], false, replace)\n    }\n    function invalid(file) {\n      if (!file.size) return '空文件'\n      if (file.size > previous.limit) return '超过 8 GiB'\n      if (\n        !file.name ||\n        file.name.length > 180 ||\n        /^\\.|[\\\\/:\\x00-\\x1f\\u202a-\\u202e\\u2066-\\u2069]/.test(file.name)\n      )\n        return '文件名无效'\n    }\n    // Advance only on a receipt, a verified duplicate or a local validation error.\n    async function sendBatch(batch) {\n      const { files, rows } = batch\n      while (rows.length < files.length) {\n        const file = files[rows.length]\n        const reason = invalid(file)\n        if (reason) {\n          rows.push(\n            reason + ' · ' + file.name.replace(/[\\x00-\\x1f\\u202a-\\u202e\\u2066-\\u2069]/g, ''),\n          )\n          continue\n        }\n        const entry = await run(file, false, batch.replace, batch)\n        if (!entry) return\n        if (entry.saved) {\n          batch.saved++\n          batch.bytes += file.size\n        } else batch.skipped++\n        if (entry.warning) batch.warning = true\n        batch.attempt = undefined\n        rows.push(\n          (entry.saved ? '已送达 · ' + entry.saved : '已存在 · ' + entry.name) +\n            (entry.warning ? ' · ' + entry.warning : ''),\n        )\n        batch.remaining = entry.remaining\n      }\n      const failed = files.length - batch.saved - batch.skipped\n      if (failed === files.length) {\n        info.classList.add('error')\n        info.textContent = '没有可发送的文件'\n      } else {\n        complete(batch.remaining, failed || batch.warning ? '请查看发送明细' : '')\n        $('h1').textContent = failed ? '部分未发送' : batch.saved ? '发送完成' : '文件已存在'\n        title.textContent = [\n          batch.saved && '已送达 ' + batch.saved + ' 个',\n          batch.skipped && '重复 ' + batch.skipped + ' 个',\n          failed && '未发送 ' + failed + ' 个',\n        ]\n          .filter(Boolean)\n          .join(' · ')\n        info.textContent = batch.saved ? mb(batch.bytes) + ' · 已保存到 Mac' : '已跳过重复文件'\n        speed.textContent = $('#resume-info').textContent = ''\n      }\n      $('#timing').hidden = false\n      $('#timing summary').textContent = '发送明细'\n      $('#times').textContent = rows.join('\\n')\n    }\n    function offerSwitch(file) {\n      if (file) secondary('改发此文件', () => run(file, false, true))\n      else secondary('改发其他文件', () => pick(true))\n      hint.textContent = '改发将放弃当前进度'\n    }\n    async function run(f, force = false, replace = false, batch = null) {\n      const task = new AbortController(),\n        { signal } = task\n      const position = batch ? ' · ' + (batch.rows.length + 1) + ' / ' + batch.files.length : ''\n      const cancel = async () => {\n        task.abort()\n        await run(null, false, true)\n        if (batch && !info.classList.contains('error'))\n          hint.textContent = '已停止批量发送，已保存的文件不受影响'\n      }\n      btn.disabled = true\n      btn.onclick = null\n      again.hidden = true\n      again.onclick = null\n      hint.classList.remove('warning')\n      if (f) {\n        clearTimeout(receiptTimer)\n        $('#success').setAttribute('hidden', '')\n        $('#devices').removeAttribute('hidden')\n        $('#timing').hidden = true\n        $('#timing').open = false\n        $('h1').textContent = batch ? '正在发送' + position : '正在准备'\n        bar.value = 0\n        if (batch) secondary('取消剩余发送', cancel)\n        title.textContent = f.name\n        hint.textContent = '请保持页面在前台'\n        btn.hidden = probeButton.hidden = result.hidden = true\n        speed.textContent = ''\n      }\n      try {\n        $('#resume-info').textContent = ''\n        info.classList.remove('error')\n        info.textContent = ''\n        const reason = f && invalid(f)\n        if (reason) throw Error(reason + '，请重新选择')\n        if (!batch) {\n          $('#state').textContent = '连接中'\n          $('#state').classList.remove('connected')\n        }\n        // Read a replacement before retiring the old transfer. Reuse these bytes on upload.\n        let first =\n          f && !force && (previous.next || replace || !previous.size)\n            ? await prepareBlock(f.slice(0, previous.chunk))\n            : null\n        signal.throwIfAborted()\n        if (replace) {\n          $('h1').textContent = f ? '正在切换文件' : '正在取消'\n          btn.hidden = true\n          speed.textContent = ''\n          const reset = await call(\n            'cancel',\n            { 'X-Upload': uploadId, 'X-Revision': String(previous.revision) },\n            '1',\n          )\n          signal.throwIfAborted()\n          if (reset.done) {\n            $('#state').textContent = '已连接'\n            $('#state').classList.add('connected')\n            done(reset)\n            if (f) info.textContent = '原文件已保存，请重新选择新文件'\n            return\n          }\n          previous.revision = reset.revision\n          if (batch) batch.replace = false\n        }\n        const headers = first\n          ? { 'X-Name': encodeURIComponent(f.name), 'X-Size': String(f.size), 'X-File': first.hash }\n          : {}\n        headers['X-Upload'] = uploadId\n        const next = f && previous.next\n        if (next) headers['X-Revision'] = String(previous.revision)\n        const s = await call(\n          next ? 'next' : f ? 'resume' : 'status',\n          headers,\n          next ? '1' : null,\n          signal,\n        )\n        signal.throwIfAborted()\n        if (s.offset || s.chunk !== previous?.chunk) first = null\n        previous = { revision: s.revision, chunk: s.chunk, limit: s.limit, size: s.size }\n        $('#state').textContent = '已连接'\n        $('#state').classList.add('connected')\n        title.classList.toggle('file', !!(s.name || f))\n        // Recover only this file's receipt if the final acknowledgement was lost.\n        if (\n          batch &&\n          s.done &&\n          s.remaining &&\n          s.revision === batch.attempt &&\n          s.name === f.name &&\n          s.size === f.size\n        ) {\n          done(s, batch)\n          return s\n        }\n        if (done(s)) {\n          if (f) {\n            $('h1').textContent = '收件已完成'\n            info.textContent = '本次所选文件未发送'\n          }\n          return\n        }\n        if (s.download) {\n          $('h1').textContent = '从 Mac 下载'\n          $('#devices').classList.add('download')\n          title.textContent = s.name\n          info.textContent = mb(s.size)\n          bar.hidden = true\n          btn.textContent = '下载到手机'\n          btn.disabled = false\n          btn.onclick = () => location.assign(path + '/file')\n          hint.textContent = '临时链接，请勿转发。'\n          return\n        }\n        result.hidden = !!(s.name || f)\n        report(s.speed)\n        probeButton.hidden = !!(s.name || f)\n        let offset = s.offset\n        function show() {\n          bar.hidden = false\n          bar.value = (100 * offset) / (s.size || f?.size || 1)\n          info.textContent =\n            '已确认 ' +\n            mb(offset) +\n            ' / ' +\n            mb(s.size || f.size) +\n            ' · ' +\n            Math.floor(bar.value) +\n            '%'\n        }\n        if (!f) {\n          btn.hidden = false\n          btn.onclick = () => pick(false, !!s.name)\n          if (s.name) {\n            $('h1').textContent = '继续发送'\n            offerSwitch()\n            title.textContent = s.name\n            show()\n          } else {\n            bar.hidden = true\n            $('h1').textContent = '发送至 Mac'\n            title.textContent = '支持多选 · 单文件最大 8 GiB'\n            hint.textContent = replace ? '已取消发送' : '传输期间请保持页面在前台'\n          }\n          btn.textContent = s.name ? '选择原文件继续' : '选择文件并发送'\n          btn.disabled = false\n          return\n        }\n        if (s.name && (f.name !== s.name || f.size !== s.size)) {\n          bar.hidden = true\n          $('h1').textContent = '所选文件不同'\n          info.textContent = '原文件 · ' + s.name\n          btn.hidden = btn.disabled = false\n          btn.textContent = '选择原文件继续'\n          btn.onclick = () => pick(false, true)\n          return offerSwitch(f)\n        }\n        if (!batch) secondary('取消发送', cancel)\n        if (first && s.candidate) {\n          const match = await checkDuplicate(f, s, headers, first, signal, position)\n          signal.throwIfAborted()\n          if (match) return batch ? match : showDuplicate(f, match)\n        }\n        $('h1').textContent = '正在发送' + position\n        hint.textContent = batch\n          ? '传输期间请保持页面在前台'\n          : '请保持页面在前台，中断后可选择原文件续传'\n        if (batch) batch.attempt = s.revision + 1\n        show()\n\n        let receipt,\n          uploadStart,\n          start,\n          base = offset,\n          checkpoint = offset,\n          at,\n          rolling\n        await upload(\n          f,\n          s,\n          (a) => {\n            const t = performance.now()\n            if (!start) {\n              start = t\n              at = t\n              checkpoint = a.offset\n            }\n            offset = Math.max(offset, a.offset)\n            show()\n            const avg = (1000 * (offset - base)) / Math.max(1, t - uploadStart)\n            if (t - at >= 1200) {\n              rolling = ((offset - checkpoint) * 1000) / (t - at)\n              at = t\n              checkpoint = offset\n            }\n            const rate = rolling || avg\n            speed.textContent =\n              rate > 0\n                ? mb(rate) + '/s · 剩余约 ' + Math.ceil((f.size - offset) / rate) + ' 秒'\n                : '正在确认…'\n            if (done(a, batch)) {\n              receipt = a\n              speed.textContent = avg > 0 ? '平均 ' + mb(avg) + '/s' : ''\n              return true\n            }\n          },\n          () => {\n            uploadStart = performance.now()\n          },\n          first,\n          signal,\n        )\n        return receipt\n      } catch (e) {\n        if (signal.aborted) return\n        task.abort()\n        again.hidden = true\n        if (!$('#state').classList.contains('connected')) $('#state').textContent = '未连接'\n        $('h1').textContent = f ? '发送未完成' : replace ? '取消未确认' : '连接失败'\n        btn.hidden = false\n        info.classList.add('error')\n        info.textContent = e.message\n        speed.textContent = ''\n        if (e.expired) {\n          btn.hidden = true\n          again.onclick = null\n          hint.textContent = '请在 Mac 上重新开启收件'\n          return\n        }\n        btn.disabled = false\n        if (batch) {\n          $('h1').textContent = '发送暂停' + position\n          btn.textContent = '重试当前文件'\n          btn.onclick = () => sendBatch(batch)\n          secondary('取消剩余发送', cancel)\n          hint.textContent = '已送达 ' + batch.saved + ' 个 · 重试后继续发送'\n          return\n        }\n        btn.textContent = f ? '选择原文件重试' : '重新连接'\n        btn.onclick = f ? () => pick(false, true) : () => run()\n        if (f && previous.next) {\n          btn.textContent = '重新选择文件'\n          hint.textContent = '上一份文件已保存'\n        } else if (f) offerSwitch()\n        else if (replace) secondary('重试取消', () => run(null, false, true))\n      }\n    }\n    run()\n  </script>\n</html>\n"

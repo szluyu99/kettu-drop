@@ -7,7 +7,7 @@
     <title>Kettu Drop</title>
   </head>
   <body>
-    <main>
+    <main id="app" hidden>
       <header>
         <div class="brand">
           <svg viewBox="0 0 40 40" width="36" height="36">
@@ -88,23 +88,36 @@
       </section>
       <section id="files-panel" hidden aria-labelledby="files-title">
         <div class="row-top">
-          <h2 id="files-title">目录直发</h2>
+          <h2 id="files-title">发送至手机</h2>
           <button id="cancel-files">取消</button>
         </div>
-        <p class="foot">适合大文件。手机仅可下载所选文件。</p>
-        <div class="row-top">
-          <b id="files-path"></b>
-          <button id="files-parent" hidden>上一级</button>
-        </div>
-        <div id="file-list" aria-label="可用文件"></div>
-        <div class="row-top">
-          <button id="files-first" hidden>首页</button>
-          <button id="files-more" hidden>下一页</button>
-          <span id="files-info" role="status"></span>
-          <button class="primary" id="files-send" disabled>生成下载码</button>
-        </div>
+        <p id="files-hint" class="foot" role="status">选择文件生成下载码，仅共享所选文件。</p>
+        <fieldset id="choices">
+          <button class="primary" id="choose-mac">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path
+                d="M3 18V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"
+              /></svg
+            >浏览 Mac…
+          </button>
+          <button id="configured" hidden></button>
+          <div id="files-error" role="alert"></div>
+          <div id="inbox-files">
+            <div class="row-top">
+              <b id="files-path"></b>
+              <button id="files-parent" hidden>上一级</button>
+            </div>
+            <div id="file-list" aria-label="可用文件"></div>
+            <div class="row-top">
+              <button id="files-first" hidden>首页</button>
+              <button id="files-more" hidden>下一页</button>
+              <span id="files-info" role="status"></span>
+            </div>
+          </div>
+        </fieldset>
       </section>
 
+      <input type="file" id="picker" hidden />
       <section id="hero" class="hero" hidden>
         <div class="transfer">
           <div class="qr">
@@ -131,7 +144,7 @@
             <div id="note" role="status"></div>
             <div id="next">
               <button id="locate" class="primary" hidden>在 Finder 中显示</button>
-              <button id="up" hidden>继续收件</button>
+              <button id="up" hidden>更换收件码</button>
             </div>
             <details hidden>
               <summary>
@@ -154,20 +167,11 @@
             </svg>
             手机
           </div>
-          <button class="primary" id="down">
+          <button class="primary" id="down" aria-controls="files-panel">
             <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
               <path d="M5 12h14m-6-6 6 6-6 6" /></svg
             >发送至手机
           </button>
-          <button id="direct" hidden title="从授权目录选择，适合大文件">
-            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-              <path
-                d="M3 18V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"
-              /></svg
-            >目录直发
-          </button>
-          <button id="configured" hidden>发送已指定文件</button>
-          <input type="file" id="picker" hidden />
         </div>
       </section>
       <div id="network">

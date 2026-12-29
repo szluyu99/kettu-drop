@@ -1,8 +1,8 @@
 {
   "name": "kettu-drop",
   "displayName": "Kettu Drop",
-  "version": "0.2.5",
-  "description": "Scan a QR code to share files between a phone and a Mac.",
+  "version": "0.2.6",
+  "description": "Scan to share files between your phone and Mac over a LAN.",
   "extensions": {
     "sh.kettu": {
       "format": 1,
@@ -26,16 +26,20 @@
           },
           "required": true,
           "description": {
-            "zh-CN": "选择收件目录，在本页开启「允许局域网访问」。",
-            "en": "Choose a folder and turn on “Allow from your local network” on this page."
+            "zh-CN": "选择保存位置，并开启「允许局域网访问」。",
+            "en": "Choose where to save files and enable “Allow from your local network”."
           }
         },
         {
           "key": "outgoing",
           "type": "file",
           "title": {
-            "zh-CN": "可选 · 发给手机的文件",
-            "en": "Optional file to share with your phone"
+            "zh-CN": "预设发送文件（可选）",
+            "en": "Preset file (optional)"
+          },
+          "description": {
+            "zh-CN": "常用文件可在此预选，也可在发送时选择。",
+            "en": "Pick a file you share often, or choose one when sending."
           }
         }
       ],
@@ -90,8 +94,8 @@
         }
       ],
       "description": {
-        "en": "Scan a QR code to share files between a phone and a Mac.",
-        "zh-CN": "手机扫码与 Mac 局域网互传文件，支持断点续传和测速。"
+        "en": "Scan to share files between your phone and Mac over a LAN.",
+        "zh-CN": "手机扫码即可与 Mac 互传文件。局域网直连，支持多选和断点续传。"
       }
     }
   },

@@ -1,11 +1,6 @@
 // One transient listing, bound to the requesting desktop frame. The frame can
 // only choose an index from this page. No path or directory listing goes over HTTP.
 let listing = null
-const component = (name) =>
-  typeof name === 'string' &&
-  !!name &&
-  !name.startsWith('.') &&
-  !/[\\/:\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(name)
 async function checkParents(dir) {
   let path = ''
   for (const name of dir.split('/').filter(Boolean)) {
@@ -15,41 +10,55 @@ async function checkParents(dir) {
     if (f?.kind !== 'folder' || f.link) throw Error('目录已变化，请重新选择')
   }
 }
+const showPicker = (frame, picker) => kettu.call('ui.postMessage', { picker }, { frame })
+const pickerError = ({ frame, id }, error) => showPicker(frame, { sendId: id, error })
 async function directAction(frame, msg) {
   if (msg.action === 'closeFiles') {
-    if (listing?.frame === frame) listing = null
+    if (transition?.sharing && transition.frame === frame && transition.id !== msg.sendId) return
+    if (listing?.frame === frame && (!msg.token || listing.token === msg.token)) listing = null
+    cancelSelection(frame, msg.sendId)
+    // The user can cancel just after the code is ready but before it is drawn.
+    if (msg.sendId && live?.sendId === msg.sendId && live.owner === frame) {
+      await stop()
+      await refresh()
+    }
     return
   }
-  const post = (picker) => kettu.call('ui.postMessage', { picker }, { frame })
+  const { action, token, index, sendId } = msg
+  const page = listing
+  const fail = (error) => showPicker(frame, { sendId, listId: msg.listId, error })
+  if (action !== 'listFiles' && (!page?.entries || page.frame !== frame || page.token !== token))
+    return fail('列表已更新，请重新选择')
+  const entry = action === 'chooseFile' && Number.isInteger(index) && page.entries[index]
+  if (action === 'chooseFile' && !entry) return fail('请选择文件')
+  if (entry?.kind === 'file')
+    return command('direct', null, {
+      entry,
+      grant: page.grant,
+      dir: page.dir,
+      frame,
+      token,
+      sendId,
+    })
+  if (transition || occupied()) return fail('传输中，请稍后重试')
+  // Closing or superseding the panel invalidates even a still-loading page.
+  const request = { frame, token }
+  listing = request
   try {
-    if (transition || occupied()) throw Error('传输中，请稍后重试')
     const where = await locationSettings()
     if (!where.grant) throw Error('请先授权收件目录')
     let dir = where.subdir,
       cursor
-    if (msg.action !== 'listFiles') {
-      const page = listing
-      if (!page || page.frame !== frame || msg.token !== page.token || page.grant !== where.grant)
-        throw Error('列表已更新，请重新选择')
-      dir = page.dir
-      if (msg.action === 'parent') dir = dir.split('/').slice(0, -1).join('/')
-      else if (msg.action === 'moreFiles' && page.next) cursor = page.next
-      else {
-        const entry = Number.isInteger(msg.index) && page.entries[msg.index]
-        if (!entry || msg.action !== 'chooseFile') throw Error('请选择文件')
-        if (entry.kind === 'file') {
-          await command('direct', null, {
-            entry,
-            grant: where.grant,
-            dir,
-            frame,
-            token: page.token,
-          })
-          return
-        }
-        dir = entry.path
-      }
+    if (action !== 'listFiles') {
+      if (page.grant !== where.grant) throw Error('授权目录已变化')
+      if (action === 'parent') dir = page.dir.split('/').slice(0, -1).join('/')
+      else if (action === 'moreFiles' && page.next) {
+        dir = page.dir
+        cursor = page.next
+      } else if (entry?.kind === 'folder') dir = entry.path
+      else throw Error('请选择文件')
     }
+    if (listing !== request) return
     await checkParents(dir)
     const options = {
       setting: 'inbox',
@@ -67,42 +76,65 @@ async function directAction(frame, msg) {
       if (entry.kind === 'folder' || (entry.kind === 'file' && entry.size > 0))
         entries.push({ ...entry, name })
     }
-    const token = await kettu.call('random.bytes', 12)
-    listing = { token, frame, grant: where.grant, dir, entries, next: result.nextCursor }
-    await post({
-      token,
+    const nextToken = await kettu.call('random.bytes', 12)
+    if (listing !== request) return
+    listing = { token: nextToken, frame, grant: where.grant, dir, entries, next: result.nextCursor }
+    await showPicker(frame, {
+      token: nextToken,
+      listId: msg.listId,
       dir,
       paged: !!cursor,
       next: !!result.nextCursor,
       entries: entries.map(({ name, size, kind }) => ({ name, size, kind })),
     })
   } catch (e) {
-    await post({ error: e.message || '无法读取目录' })
+    if (listing === request) await fail(e.message || '无法读取目录')
   }
 }
-async function openEntry(pick, where) {
+
+// Pin both kinds of disk-backed shares before exposing a QR, including the preset.
+async function diskSource(at, grant, dir, expected) {
+  if (dir) await checkParents(dir)
+  const f = await kettu.call('files.stat', at)
   if (
-    !listing ||
-    listing.token !== pick.token ||
-    listing.frame !== pick.frame ||
-    where.grant !== pick.grant
-  )
-    throw Error('授权已变化，请重新选择文件')
-  await checkParents(pick.dir)
-  const at = { setting: 'inbox', path: pick.entry.path }
-  const file = await kettu.call('files.stat', at)
-  if (
-    file?.kind !== 'file' ||
-    file.link ||
-    !file.size ||
-    file.size !== pick.entry.size ||
-    file.modifiedAt !== pick.entry.modifiedAt
+    f?.kind !== 'file' ||
+    f.link ||
+    !f.size ||
+    (expected && (f.size !== expected.size || f.modifiedAt !== expected.modifiedAt))
   )
     throw Error('文件已变化，请重新选择')
-  const first = await kettu.call('files.read', { ...at, offset: 0, length: 1, as: 'base64' })
-  if (first.size !== file.size || where.grant !== (await kettu.call('settings.get', 'inbox')))
-    throw Error('文件已变化，请重新选择')
-  return { ...file, at, dir: pick.dir, version: first.version }
+  const head = await kettu.call('files.read', { ...at, offset: 0, length: 1, as: 'base64' })
+  if (
+    !head.version ||
+    head.size !== f.size ||
+    grant !== (await kettu.call('settings.get', at.setting))
+  )
+    throw Error('文件或授权已变化，请重新选择')
+  return { at, grant, dir, size: f.size, modifiedAt: f.modifiedAt, version: head.version }
+}
+
+async function openSource(pick, where) {
+  if (!pick) {
+    const grant = await kettu.call('settings.get', 'outgoing')
+    if (!grant) throw Error('请在插件详情的「发给手机的文件」中选择文件')
+    const name = grant.split('/').pop()
+    if (!validName(name)) throw Error('请重新选择文件')
+    return { ...(await diskSource({ setting: 'outgoing' }, grant)), name }
+  }
+  if (pick.entry) {
+    if (
+      listing?.token !== pick.token ||
+      listing?.frame !== pick.frame ||
+      where.grant !== pick.grant
+    )
+      throw Error('授权已变化，请重新选择文件')
+    const at = { setting: 'inbox', path: pick.entry.path }
+    return { ...(await diskSource(at, pick.grant, pick.dir, pick.entry)), name: pick.entry.name }
+  }
+  const { frame, id, name, size } = pick
+  if (!frame || !id || !validName(name) || !Number.isSafeInteger(size) || size < 1)
+    throw Error('请选择有效的非空文件')
+  return { frame, id, name, size }
 }
 
 function rangeOf(value, size) {
@@ -117,6 +149,7 @@ function rangeOf(value, size) {
 // No broad filesystem permission or second copy of the file is needed.
 async function fromView(s, offset, length) {
   const token = await kettu.call('random.bytes', 12)
+  if (s !== live) throw Error('已关闭')
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(), 15000)
     function finish(data) {
@@ -143,16 +176,15 @@ async function fromView(s, offset, length) {
   })
 }
 async function fileBlock(s, offset, length) {
-  const at = s.source.at || { setting: 'outgoing' }
+  const { at, version } = s.source
   const res = await kettu.call('files.read', { ...at, offset, length, as: 'base64' })
   if (
     res.size !== s.size ||
-    (s.version && res.version !== s.version) ||
+    res.version !== version ||
     !res.base64 ||
     decodedLength(res.base64) !== length
   )
     throw Error('文件已改变')
-  s.version = res.version
   return res.base64
 }
 async function download(s, r, start, end) {
@@ -194,46 +226,35 @@ async function serveFile(s, r) {
         : {}),
     },
   }
+  const { at, grant, dir, version } = s.source
+  if (at) {
+    const current = await diskSource(at, grant, dir, s.source).catch(() => null)
+    if (s !== live) return reply('链接已失效', 410)
+    if (current?.version !== version) return reply('文件已改变，请重新分享', 409)
+  }
   if (r.method === 'HEAD') return answer
   if (s.reading) return reply('请稍后再试', 409)
-  if (!s.source.frame) {
-    if (s.source.at) {
-      if (s.grant !== (await kettu.call('settings.get', 'inbox'))) return reply('授权已变化', 410)
-      try {
-        await checkParents(s.source.dir)
-      } catch {
-        return reply('目录已变化', 409)
-      }
-    }
-    const f = await kettu
-      .call('files.stat', s.source.at || { setting: 'outgoing' })
-      .catch(() => null)
-    if (!f || (s.source.at && f.link) || f.modifiedAt !== s.source.modifiedAt || f.size !== s.size)
-      return reply('文件已改变，请重新分享', 409)
-    if (s.source.at) {
-      const head = await kettu
-        .call('files.read', { ...s.source.at, offset: 0, length: 1, as: 'base64' })
-        .catch(() => null)
-      if (head?.version !== s.version) return reply('文件已改变，请重新分享', 409)
-    }
-    if (s.reading || s !== live) return reply('请稍后再试', 409)
-  }
   s.reading = true
   s.start = Date.now()
   s.offset = start
   s.base = start
+  s.end = end
   s.updated = 0
-  note = '正在发送'
+  const partial = end - start < s.size
+  note = partial ? '正在分段发送' : '正在发送'
   setTimeout(async () => {
     try {
       await download(s, r, start, end)
-      if (s === live) note = '已发送 · 可重复下载'
+      if (s === live) note = partial ? '已发送部分内容' : '已发送 · 可重复下载'
     } catch {
       if (s === live) note = '下载中断，请重试或重新选文件'
       await kettu.call('network.close', r.id).catch(() => {})
     } finally {
       s.reading = false
-      if (s === live) await refresh()
+      if (s === live) {
+        if (Date.now() >= s.until) await stop()
+        await refresh()
+      }
     }
   }, 0)
   return { ...answer, more: true }

@@ -2,6 +2,7 @@ import { loadPlugin } from '@kettuai/plugin-api/testing'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import vm from 'node:vm'
 const writer = { 'x-upload': 'a'.repeat(32), 'x-base': '0', 'x-revision': '0' }
 const sha = (b) => createHash('sha256').update(b).digest('base64')
 const net = {
@@ -18,7 +19,7 @@ const create = (settings = { inbox: '/tmp/chosen' }, config = net) =>
       }
       if (command === '/sbin/ifconfig') return { stdout: config.raw }
       if (command === '/usr/bin/nc') {
-        config.probe?.(args)
+        await config.probe?.(args)
         if (config.noCheck) throw Error('probe unavailable')
         return { exitCode: config.blocked ? 1 : 0 }
       }
@@ -49,6 +50,18 @@ test('automatic preferred interface and rescanning, no arbitrary IP', async () =
   await click(p, 'stop')
   assert.equal(p.listening.size, 0)
   assert.equal(p.pendingTimers(), 0)
+})
+test('reopening a healthy view reuses the QR without a second network probe', async () => {
+  let calls = 0
+  const p = create(undefined, { ...net, beforeRoute: () => calls++, probe: () => calls++ })
+  await click(p, 'open')
+  const url = view(p).url
+  await click(p, 'open')
+  assert.equal(view(p).url, url)
+  assert.equal(calls, 2)
+  await click(p, 'refresh')
+  assert.equal(calls, 4)
+  await click(p, 'stop')
 })
 test('closed without folder or private address', async () => {
   for (const p of [create({}), create(undefined, { raw: '', default: 'utun0' })]) {
@@ -130,6 +143,99 @@ const packet = (
     },
   })
 
+// Drive the bundled phone page against the real request handler and the SDK's in-memory disk.
+async function phonePage(p, fault) {
+  await click(p, 'open')
+  const url = new URL(view(p).url).pathname.slice(33)
+  const html = (await attach(p)('')).body
+  assert.match(html, /type="file" multiple/)
+  const elements = {}
+  const $ = (key) =>
+    (elements[key] ??= {
+      classList: {
+        add() {},
+        remove() {},
+        toggle() {},
+        contains() {
+          return false
+        },
+      },
+      setAttribute() {},
+      removeAttribute() {},
+      click() {},
+    })
+  const context = vm.createContext({
+    window: {},
+    location: { pathname: url },
+    document: { querySelector: $ },
+    navigator: {},
+    crypto,
+    performance,
+    btoa,
+    Blob,
+    TextEncoder,
+    AbortController,
+    setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+    clearTimeout,
+    async fetch(path, { method, headers, body }) {
+      const bytes =
+        body instanceof Blob ? Buffer.from(await body.arrayBuffer()) : Buffer.from(body || '')
+      const fields = Object.fromEntries(new Headers(headers))
+      fields['content-length'] = String(bytes.length)
+      const fail = path.endsWith('/part') && fault?.(fields)
+      if (fail === 'before') return new Response('"中断"', { status: 507 })
+      const r = await p.hook('network.request', {
+        path,
+        method,
+        headers: fields,
+        encoding: 'base64',
+        body: bytes.toString('base64'),
+      })
+      if (fail === 'after') return new Response('"回执丢失"', { status: 507 })
+      return new Response(r.body, { status: r.status })
+    },
+  })
+  for (const [, script] of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g))
+    await vm.runInContext(script, context)
+  return $
+}
+test('phone batch skips duplicates and invalid files, then returns to single-file mode', async () => {
+  const p = create(),
+    $ = await phonePage(p)
+  const file = new File(['abc'], 'a.txt')
+  $('input').files = [file, new File([], 'empty'), file, new File(['def'], 'a.txt')]
+  await $('input').onchange()
+  assert.equal($('#name').textContent, '已送达 2 个 · 重复 1 个 · 未发送 1 个')
+  assert.match($('#times').textContent, /空文件 · empty/)
+  assert.equal(p.files.text({ setting: 'inbox', path: 'a (1).txt' }), 'def')
+  assert.equal($('button').textContent, '继续发送')
+  $('input').files = [file]
+  await $('input').onchange()
+  assert.equal($('#again').textContent, '仍然发送')
+  await click(p, 'stop')
+})
+test('batch retry, lost receipt and cancellation never repeat earlier files', async () => {
+  for (const mode of ['before', 'after', 'cancel']) {
+    let interrupted = false
+    const p = create(),
+      $ = await phonePage(p, (headers) => {
+        if (interrupted || headers['x-name'] !== 'b') return
+        interrupted = true
+        return mode === 'after' ? 'after' : 'before'
+      })
+    $('input').files = ['a', 'b', 'c'].map((name) => new File([name], name))
+    await $('input').onchange()
+    assert.equal($('h1').textContent, '发送暂停 · 2 / 3')
+    assert.equal(p.files.text({ setting: 'inbox', path: 'c' }), null)
+    await $(mode === 'cancel' ? '#again' : 'button').onclick()
+    assert.deepEqual(
+      view(p).history.map((x) => x.name),
+      mode === 'cancel' ? ['a'] : ['c', 'b', 'a'],
+    )
+    await click(p, 'stop')
+  }
+})
+
 test('out-of-order blocks and missing acknowledgements are safe', async () => {
   const p = create()
   await click(p, 'open')
@@ -170,6 +276,82 @@ test('bad digest, traversal and gaps never advance the prefix', async () => {
   assert.equal((await pending).status, 410)
   assert.equal(p.pendingTimers(), 0)
 })
+const cancel = (client, headers = writer) =>
+  client('/cancel', { method: 'POST', headers, body: '1' })
+test('cancel discards the partial file, retires queued packets and accepts a new file on the same QR', async () => {
+  const p = create()
+  await click(p, 'open')
+  const c = attach(p),
+    url = view(p).url,
+    a = 'a'.repeat(blockSize)
+  const total = 2 * blockSize + 1
+  await packet(c, a, 0, total)
+  const late = packet(c, 'z', blockSize * 2, total, sha(a))
+  await tick()
+  const reset = await cancel(c)
+  assert.equal(reset.status, 200)
+  assert.equal((await late).status, 423)
+  assert.equal(view(p).url, url)
+  assert.equal(view(p).size, 0)
+  assert.equal(view(p).history.length, 0)
+  assert.equal(p.files.trashed.length, 1)
+  assert.equal((await cancel(c)).body, reset.body)
+  assert.equal((await packet(c, a, 0, total)).status, 423)
+  const next = { ...writer, 'x-revision': String(JSON.parse(reset.body).revision) }
+  const sent = await packet(c, 'new', 0, 3, undefined, undefined, 'new.txt', next)
+  assert.equal(JSON.parse(sent.body).saved, 'new.txt')
+  assert.equal(JSON.parse((await cancel(c, next)).body).done, true)
+  assert.equal(p.files.text({ setting: 'inbox', path: 'new.txt' }), 'new')
+  assert.equal(view(p).history.length, 1)
+  await click(p, 'stop')
+  assert.equal(p.pendingTimers(), 0)
+})
+test('another tab cannot cancel an active writer or reuse an obsolete revision', async () => {
+  const p = create()
+  await click(p, 'open')
+  const c = attach(p),
+    a = 'a'.repeat(blockSize)
+  await packet(c, a, 0, blockSize + 1)
+  const other = { 'x-upload': 'b'.repeat(32), 'x-revision': '1' }
+  assert.equal((await cancel(c, {})).status, 400)
+  assert.equal((await cancel(c, other)).status, 409)
+  assert.equal(JSON.parse((await c('/status')).body).offset, blockSize)
+  await p.advance(8100)
+  assert.equal((await cancel(c, other)).status, 200)
+  await packet(c, a, 0, blockSize + 1, sha(a), sha(a), 'b.bin', { ...writer, 'x-revision': '2' })
+  assert.equal((await cancel(c)).status, 423)
+  assert.equal(JSON.parse((await c('/status')).body).name, 'b.bin')
+  await click(p, 'stop')
+})
+test('cancel before first write invalidates late arrivals; same tab can resume immediately', async () => {
+  const p = create()
+  await click(p, 'open')
+  const c = attach(p),
+    a = 'a'.repeat(blockSize)
+  await cancel(c)
+  assert.equal((await packet(c, a, 0, blockSize + 1)).status, 423)
+  const first = { ...writer, 'x-revision': '1' }
+  await packet(c, a, 0, blockSize + 1, sha(a), sha(a), 'a.bin', first)
+  const retry = { ...writer, 'x-revision': '2', 'x-base': String(blockSize) }
+  const sent = await packet(c, 'z', blockSize, blockSize + 1, sha(a), sha('z'), 'a.bin', retry)
+  assert.equal(JSON.parse(sent.body).done, true)
+  assert.equal(p.files.text({ setting: 'inbox', path: 'a.bin' }), a + 'z')
+  await click(p, 'stop')
+})
+test('stop discards only the original partial upload', async () => {
+  for (const replace of [false, true]) {
+    const p = create()
+    await click(p, 'open')
+    const id = new URL(view(p).url).pathname.split('/').pop()
+    const at = { setting: 'inbox', path: '.drop-' + id + '.part' }
+    await packet(attach(p), 'a'.repeat(blockSize), 0, blockSize + 1)
+    assert.equal(p.files.bytes(at).length, blockSize)
+    if (replace) await p.files.change(at, 'keep')
+    await click(p, 'stop')
+    assert.equal(p.files.text(at), replace ? 'keep' : null)
+    assert.equal(p.files.trashed.length, replace ? 0 : 1)
+  }
+})
 test('ZIP warning is retained in history without discarding the file', async () => {
   const p = create()
   await click(p, 'open')
@@ -200,6 +382,7 @@ test('speed test is isolated and leaves the link usable', async () => {
   assert.equal(r.status, 200)
   assert.equal(view(p).speed.net, 4500000)
   assert.equal(view(p).speed.phone, 67000000)
+  assert.equal(p.files.trashed.length, 1)
   assert.ok(view(p).speed.mac > 0 && view(p).speed.disk > 0)
   assert.equal(view(p).offset, 0)
   assert.equal(view(p).history.length, 0)
@@ -231,20 +414,44 @@ test('direct selection requests bytes only from the selecting frame', async () =
   assert.equal(res.body, 'cde')
   await click(p, 'stop')
 })
+test('expiry blocks new requests but the open response can finish', async () => {
+  const p = create()
+  const post = (message) => p.hook('ui.message', { view: 'lab', message, frame: 'selected' })
+  await post({ action: 'picked', id: 'one', name: 'a.bin', size: 3 })
+  const client = attach(p)
+  await p.advance(3599990)
+  const request = client('/file')
+  await p.advance(1)
+  const { token } = view(p)
+  await p.advance(10)
+  assert.equal(view(p).url, '')
+  assert.equal((await client('/file')).status, 404)
+  await post({ action: 'slice', token, data: btoa('abc') })
+  assert.equal((await request).body, 'abc')
+  await tick()
+  assert.equal(p.listening.size, 0)
+  assert.equal(p.pendingTimers(), 0)
+})
 test('repeated and suffix downloads, expired links, transfer limit', async () => {
   const p = create({ outgoing: '/tmp/selected' })
   await p.files.change({ setting: 'outgoing' }, 'abcdef')
   await click(p, 'down')
   const client = attach(p)
   for (const [range, expected] of [
+    ['bytes=0-0', 'a'],
     ['bytes=-2', 'ef'],
     ['bytes=2-', 'cdef'],
     ['bytes=1-2', 'bc'],
+    ['bytes=0-', 'abcdef'],
   ]) {
     const req = client('/file', { headers: { range } })
     await tick()
     await p.advance(3)
     assert.equal((await req).body, expected)
+    const progress = p.posted.findLast((x) => x.message.progress).message.progress
+    assert.equal(progress.offset, expected.length)
+    assert.equal(progress.size, expected.length)
+    assert.equal(view(p).note, expected.length === 6 ? '已发送 · 可重复下载' : '已发送部分内容')
   }
   assert.equal((await client('/file', { headers: { range: 'bytes=2-0' } })).status, 416)
   await p.advance(3600010)
@@ -519,6 +726,7 @@ test('only an idle upload at the verified offset may change writers', async () =
 test('progress is throttled and excludes settings, history and the private URL', async () => {
   const p = create()
   await click(p, 'open')
+  assert.ok(Number.isInteger(view(p).displayId))
   const displayId = view(p).displayId,
     client = attach(p),
     a = 'x'.repeat(blockSize)
@@ -558,5 +766,452 @@ test('two tabs cannot interleave different files with an identical first block',
   assert.equal((await send('B'.repeat(blockSize), 1, other)).status, 423)
   assert.equal((await send('a', 2)).status, 200)
   assert.equal(p.files.text({ setting: 'inbox', path: 'same.bin' }), prefix + middle + 'a')
+  await click(p, 'stop')
+})
+
+async function delayedShare({ idle = true, step = 'probe' } = {}) {
+  const config = { ...net }
+  const p = create({ inbox: '/tmp/chosen', outgoing: '/tmp/preset.txt' }, config)
+  await p.files.change({ setting: 'inbox', path: 'a.txt' }, 'AAA')
+  await p.files.change({ setting: 'inbox', path: 'b.txt' }, 'BBB')
+  await p.files.change({ setting: 'outgoing' }, 'preset')
+  if (idle) await click(p, 'open')
+  const old = idle ? attach(p) : null
+  if (idle) assert.ok(Number.isInteger(view(p).displayId))
+  await desktop(p, { action: 'listFiles' })
+  const token = view(p).picker.token
+  const gate = Promise.withResolvers(),
+    entered = Promise.withResolvers()
+  config[step] = () => {
+    delete config[step]
+    entered.resolve()
+    return gate.promise
+  }
+  const first = desktop(p, { action: 'chooseFile', token, index: 0, sendId: 'first' })
+  await entered.promise
+  return {
+    p,
+    old,
+    token,
+    finish: async () => {
+      gate.resolve()
+      await first
+    },
+  }
+}
+test('cancel during discovery or listener check preserves the original receiving code', async () => {
+  for (const step of ['beforeRoute', 'probe']) {
+    const { p, old, finish } = await delayedShare({ step })
+    const count = p.posted.length
+    await desktop(p, { action: 'closeFiles', sendId: 'first' })
+    await finish()
+    assert.equal(
+      p.posted.slice(count).some((x) => x.message.mode === 'down'),
+      false,
+    )
+    assert.equal(JSON.parse((await old('/status')).body).download, false)
+    assert.equal((await old('/file')).status, 404)
+    assert.equal((await packet(old, 'ok', 0, 2)).status, 200)
+    await click(p, 'stop')
+    assert.equal(p.pendingTimers(), 0)
+  }
+})
+test('cancelling a first share from the off state closes the provisional listener', async () => {
+  const { p, finish } = await delayedShare({ idle: false })
+  assert.equal(p.listening.size, 1)
+  await desktop(p, { action: 'closeFiles', sendId: 'first' })
+  await tick()
+  assert.equal(p.listening.size, 0)
+  await finish()
+  assert.equal(p.listening.size, 0)
+  assert.equal(p.pendingTimers(), 0)
+})
+test('a new choice wins while the previous download is preparing', async () => {
+  for (const action of ['chooseFile', 'picked', 'down']) {
+    const { p, old, token, finish } = await delayedShare()
+    const at = p.posted.length
+    if (action !== 'chooseFile') await desktop(p, { action: 'closeFiles', sendId: 'first' })
+    await desktop(p, {
+      action,
+      token,
+      index: 1,
+      sendId: 'second',
+      id: 'second',
+      name: 'other.txt',
+      size: 3,
+    })
+    await finish()
+    assert.equal(view(p).sendId, 'second')
+    assert.equal(
+      view(p).name,
+      { chooseFile: 'b.txt', picked: 'other.txt', down: 'preset.txt' }[action],
+    )
+    assert.ok(p.posted.slice(at).every(({ message }) => message.sendId !== 'first'))
+    assert.equal((await old('/status')).status, 404)
+    const client = attach(p)
+    const result = client('/file')
+    await tick()
+    await p.advance(3)
+    if (action === 'picked') {
+      const read = view(p)
+      assert.equal(read.read, 'second')
+      await desktop(p, { action: 'slice', token: read.token, data: btoa('new') })
+    }
+    assert.equal((await result).body, { chooseFile: 'BBB', picked: 'new', down: 'preset' }[action])
+    await click(p, 'stop')
+  }
+})
+test('foreign or stale cancellation cannot revoke another selection, stop still wins', async () => {
+  const { p, finish } = await delayedShare()
+  await desktop(p, { action: 'closeFiles', sendId: 'first' }, 'foreign')
+  await desktop(p, { action: 'closeFiles', sendId: 'earlier' })
+  await finish()
+  assert.equal(view(p).sendId, 'first')
+  await desktop(p, { action: 'closeFiles', sendId: 'first' }, 'foreign')
+  assert.equal(p.listening.size, 1)
+  await desktop(p, { action: 'closeFiles', sendId: 'first' })
+  assert.equal(p.listening.size, 0)
+  const next = await delayedShare()
+  await click(next.p, 'stop')
+  await next.finish()
+  assert.equal(next.p.listening.size, 0)
+  assert.equal(next.p.pendingTimers(), 0)
+})
+test('incoming bytes take priority over an unconfirmed download', async () => {
+  const { p, old, finish } = await delayedShare()
+  const raw = 'A'.repeat(blockSize)
+  assert.equal((await packet(old, raw, 0, blockSize + 1)).status, 200)
+  await finish()
+  assert.equal(JSON.parse((await old('/status')).body).offset, blockSize)
+  assert.equal((await packet(old, 'Z', blockSize, blockSize + 1, sha(raw))).status, 200)
+  assert.equal(p.files.text({ setting: 'inbox', path: 'probe.bin' }), raw + 'Z')
+  await click(p, 'stop')
+})
+
+test('replacing a preset at the same time and size invalidates both HEAD and ranged downloads', async () => {
+  const p = create({ outgoing: '/tmp/a.txt' })
+  const at = { setting: 'outgoing' }
+  await p.files.change(at, 'first')
+  await click(p, 'down')
+  const client = attach(p)
+  assert.equal((await client('/file', { method: 'HEAD' })).status, 200)
+  await p.files.change(at, 'other')
+  for (const options of [{ method: 'HEAD' }, { headers: { range: 'bytes=1-' } }, {}]) {
+    const get = client('/file', options)
+    await tick()
+    await p.advance(2)
+    assert.equal((await get).status, 409)
+  }
+  await click(p, 'stop')
+})
+test('changing the other grant leaves the existing share alone, revoking its grant ends it', async () => {
+  for (const setting of ['outgoing', 'inbox']) {
+    const p = create({ inbox: '/tmp/demo', outgoing: '/tmp/preset.txt' })
+    await p.files.change({ setting: 'inbox', path: 'a.txt' }, 'inbox')
+    await p.files.change({ setting: 'outgoing' }, 'preset')
+    if (setting === 'inbox') {
+      await desktop(p, { action: 'listFiles' })
+      await desktop(p, { action: 'chooseFile', token: view(p).picker.token, index: 0 })
+    } else await click(p, 'down')
+    const client = attach(p)
+    const other = setting === 'inbox' ? 'outgoing' : 'inbox'
+    p.setSetting(other, '/tmp/new')
+    await p.hook('settings.changed', { key: other })
+    assert.equal((await client('/file', { method: 'HEAD' })).status, 200)
+    p.setSetting(setting, '/tmp/replaced')
+    await p.hook('settings.changed', { key: setting })
+    assert.equal(p.listening.size, 0)
+    assert.equal(p.pendingTimers(), 0)
+  }
+})
+test('discard a directory response if closed before the listing resolves', async () => {
+  const p = create()
+  await p.files.change({ setting: 'inbox', path: 'a.txt' }, 'data')
+  await click(p, 'open')
+  const n = p.posted.length
+  const list = desktop(p, { action: 'listFiles', listId: 1 })
+  await desktop(p, { action: 'closeFiles' })
+  await list
+  assert.equal(p.posted.length, n)
+  await desktop(p, { action: 'listFiles', listId: 2 })
+  assert.equal(view(p).picker.listId, 2)
+  assert.equal(view(p).picker.entries.length, 1)
+  await click(p, 'stop')
+})
+test('a short upload completed during discovery keeps its receipt and confirmation link', async () => {
+  const { p, old, finish } = await delayedShare()
+  await packet(old, 'ok', 0, 2)
+  await finish()
+  assert.equal(view(p).saved, 'probe.bin')
+  assert.equal(view(p).mode, 'up')
+  assert.equal(JSON.parse((await old('/status')).body).done, true)
+  assert.equal((await old('/file')).status, 404)
+  assert.equal(p.files.text({ setting: 'inbox', path: 'probe.bin' }), 'ok')
+  await p.advance(599999)
+  assert.equal(JSON.parse((await old('/status')).body).done, true)
+  await p.advance(1)
+  assert.equal(p.listening.size, 0)
+})
+const nextFile = (c, revision, extra) =>
+  c('/next', {
+    method: 'POST',
+    body: '1',
+    headers: { ...writer, 'x-revision': String(revision), ...extra },
+  })
+test('one QR receives multiple files with independent receipts and a fresh idle deadline', async () => {
+  const p = create()
+  await click(p, 'open')
+  const url = view(p).url,
+    c = attach(p)
+  const first = JSON.parse((await packet(c, 'bad', 0, 3, undefined, undefined, 'test.zip')).body)
+  assert.match(first.warning, /结尾/)
+  assert.equal(first.remaining, 600000)
+  await p.advance(590000)
+  const next = JSON.parse((await nextFile(c, first.revision)).body)
+  assert.equal(next.done, false)
+  assert.equal(next.offset, 0)
+  assert.deepEqual(next.checks, [])
+  assert.equal(view(p).url, url)
+  assert.equal(view(p).followup, true)
+  assert.equal(view(p).ended, 0)
+  assert.equal(view(p).timing, null)
+  assert.equal((await packet(c, 'old', 0, 3)).status, 423)
+  const lease = { ...writer, 'x-revision': String(next.revision) }
+  const second = JSON.parse(
+    (await packet(c, 'new', 0, 3, undefined, undefined, 'note.txt', lease)).body,
+  )
+  assert.equal(second.saved, 'note.txt')
+  assert.equal(second.warning, '')
+  assert.equal(second.remaining, 600000)
+  assert.equal(view(p).url, url)
+  assert.equal(view(p).followup, false)
+  assert.deepEqual(
+    view(p).history.map((x) => x.name),
+    ['note.txt', 'test.zip'],
+  )
+  assert.equal(p.files.text({ setting: 'inbox', path: 'test.zip' }), 'bad')
+  assert.equal(p.files.text({ setting: 'inbox', path: 'note.txt' }), 'new')
+  await p.advance(599999)
+  const retry = await packet(c, 'new', 0, 3, undefined, undefined, 'note.txt', lease)
+  assert.equal(JSON.parse(retry.body).remaining, 1)
+  await p.advance(1)
+  assert.equal(p.listening.size, 0)
+  assert.equal(p.pendingTimers(), 0)
+})
+test('only the sending page can continue and delayed requests cannot reopen a receipt', async () => {
+  const p = create()
+  await click(p, 'open')
+  const c = attach(p),
+    stranger = { 'x-upload': 'd'.repeat(32) }
+  await packet(c, 'one', 0, 3)
+  assert.equal((await nextFile(c, 1, stranger)).status, 423)
+  assert.equal((await nextFile(c, 0)).status, 423)
+  assert.equal(JSON.parse((await c('/status')).body).remaining, 0)
+  assert.equal(view(p).saved, 'probe.bin')
+  const next = await nextFile(c, 1)
+  assert.equal(next.status, 200)
+  assert.equal((await nextFile(c, 1)).body, next.body)
+  const lease = { ...writer, 'x-revision': '2' }
+  assert.equal((await cancel(c, { ...lease, ...stranger })).status, 423)
+  const bytes = 'x'.repeat(blockSize)
+  await packet(c, bytes, 0, blockSize + 1, undefined, undefined, 'two.bin', lease)
+  assert.equal((await nextFile(c, 1)).status, 423)
+  assert.equal((await cancel(c)).status, 423)
+  await p.advance(600001)
+  assert.equal(JSON.parse((await c('/status')).body).offset, blockSize)
+  await packet(c, 'z', blockSize, blockSize + 1, sha(bytes), undefined, 'two.bin', lease)
+  assert.equal((await nextFile(c, 1)).status, 423)
+  assert.equal(view(p).saved, 'two.bin')
+  await click(p, 'up')
+  assert.equal((await nextFile(c, 3)).status, 404)
+  await click(p, 'stop')
+})
+test('continuing respects deduplication, numbered copies and directory changes', async () => {
+  const p = create()
+  await click(p, 'open')
+  const c = attach(p),
+    name = 'probe.bin'
+  await packet(c, 'abc', 0, 3)
+  const headers = { 'x-name': name, 'x-size': '3', 'x-file': sha('abc') }
+  const next = JSON.parse((await nextFile(c, 1, headers)).body)
+  assert.equal(next.candidate, true)
+  const lease = { ...writer, 'x-revision': String(next.revision) }
+  assert.deepEqual(await lookup(c, name, ['abc']).confirm(lease), { name })
+  await packet(c, 'abc', 0, 3, undefined, undefined, name, lease)
+  assert.equal(view(p).saved, 'probe (1).bin')
+  await applySetup(p, 'Other')
+  const third = JSON.parse((await nextFile(c, 3, headers)).body)
+  assert.equal(third.candidate, undefined)
+  await packet(c, 'abc', 0, 3, undefined, undefined, name, {
+    ...writer,
+    'x-revision': String(third.revision),
+  })
+  assert.equal(p.files.text({ setting: 'inbox', path: 'Other/probe.bin' }), 'abc')
+  await click(p, 'stop')
+  assert.equal(p.listening.size, 0)
+})
+test('invalid filenames and direction overrides cannot enter the picker or inbox', async () => {
+  const p = create()
+  await click(p, 'open')
+  const client = attach(p)
+  for (const name of ['a\\b', 'a\u202eb', 'a\u2066b']) {
+    await desktop(p, { action: 'picked', name, id: 'test', size: 1, sendId: 'test' })
+    assert.ok(view(p).picker.error)
+    assert.equal(
+      (await packet(client, 'x', 0, 1, undefined, undefined, encodeURIComponent(name))).status,
+      400,
+    )
+  }
+  await click(p, 'stop')
+})
+
+// Use a fresh receiving code with the same simulated disk and persistent history.
+function lookup(client, name, blocks) {
+  const hashes = blocks.map(sha)
+  const headers = {
+    'x-name': encodeURIComponent(name),
+    'x-size': String(blocks.join('').length),
+    'x-file': hashes[0],
+  }
+  return {
+    candidate: async () => JSON.parse((await client('/resume', { headers })).body),
+    confirm: async (overrides = {}) =>
+      JSON.parse(
+        (
+          await client('/duplicate', {
+            method: 'POST',
+            body: '1',
+            headers: {
+              ...headers,
+              'x-revision': '0',
+              'x-digest': sha(hashes.join('')),
+              ...overrides,
+            },
+          })
+        ).body,
+      ).duplicate,
+  }
+}
+async function receiveAgain(p, name, blocks) {
+  await click(p, 'up')
+  const c = attach(p)
+  const size = blocks.join('').length
+  for (let i = 0; i < blocks.length; i++) {
+    const r = await packet(
+      c,
+      blocks[i],
+      i * blockSize,
+      size,
+      sha(blocks[0]),
+      undefined,
+      encodeURIComponent(name),
+    )
+    assert.equal(r.status, 200)
+  }
+  await click(p, 'up')
+  return attach(p)
+}
+test('exact duplicate skips all parts, leaves history and QR intact, force saves a numbered copy', async () => {
+  const p = create(),
+    name = '文件 01.bin',
+    parts = ['a'.repeat(blockSize), 'tail']
+  const c = await receiveAgain(p, name, parts)
+  const same = lookup(c, name, parts)
+  const before = p.storage.get('history')
+  assert.equal(before.length, 1)
+  const candidate = await same.candidate()
+  assert.equal(candidate.candidate, true)
+  assert.equal(JSON.stringify(candidate).includes(sha(parts[0])), false)
+  assert.equal('match' in view(p).history[0], false)
+  assert.deepEqual(await same.confirm(), { name })
+  assert.equal(JSON.parse((await c('/status')).body).offset, 0)
+  assert.deepEqual(p.storage.get('history'), before)
+  assert.equal(view(p).saved, '')
+  assert.equal(
+    (await packet(c, parts[0], 0, blockSize + 4, undefined, undefined, encodeURIComponent(name)))
+      .status,
+    200,
+  )
+  assert.equal(await same.confirm(), null)
+  assert.equal(
+    (
+      await packet(
+        c,
+        'tail',
+        blockSize,
+        blockSize + 4,
+        sha(parts[0]),
+        undefined,
+        encodeURIComponent(name),
+      )
+    ).status,
+    200,
+  )
+  assert.equal(view(p).saved, '文件 01 (1).bin')
+  assert.equal(view(p).history.length, 2)
+  for (const path of [name, view(p).saved])
+    assert.equal(p.files.text({ setting: 'inbox', path }), parts.join(''))
+  await click(p, 'stop')
+})
+test('same name, size and first block but different tail cannot count as a duplicate', async () => {
+  const p = create(),
+    name = 'a.bin',
+    a = 'a'.repeat(blockSize)
+  const c = await receiveAgain(p, name, [a, 'b'])
+  const other = lookup(c, name, [a, 'c'])
+  assert.equal((await other.candidate()).candidate, true)
+  assert.equal(await other.confirm(), null)
+  assert.equal(await lookup(c, name, [a, 'b']).confirm({ 'x-revision': '1' }), null)
+  for (const check of [
+    lookup(c, 'b.bin', [a, 'b']),
+    lookup(c, name, [a, 'bb']),
+    lookup(c, name, ['z'.repeat(blockSize), 'b']),
+  ]) {
+    assert.equal((await check.candidate()).candidate, undefined)
+    assert.equal(await check.confirm(), null)
+  }
+  await packet(c, a, 0, blockSize + 1, sha(a), undefined, name)
+  await packet(c, 'c', blockSize, blockSize + 1, sha(a), undefined, name)
+  assert.equal(view(p).saved, 'a (1).bin')
+  await click(p, 'up')
+  const next = attach(p)
+  assert.equal((await lookup(next, name, [a, 'c']).confirm()).name, 'a (1).bin')
+  assert.equal((await lookup(next, name, [a, 'b']).confirm()).name, name)
+  await click(p, 'stop')
+})
+test('recheck the actual file, destination and cache after the phone has started hashing', async () => {
+  for (const mode of ['replace', 'delete', 'clear', 'folder', 'legacy']) {
+    const p = create(),
+      name = 'same.txt',
+      parts = ['first']
+    const c = await receiveAgain(p, name, parts)
+    const match = lookup(c, name, parts)
+    assert.equal((await match.candidate()).candidate, true)
+    if (mode === 'folder') await applySetup(p, 'other')
+    else if (mode === 'clear') await click(p, 'clear')
+    else if (mode === 'legacy')
+      p.storage.set(
+        'history',
+        view(p).history.map((x) => ({ ...x, root: '/tmp/chosen' })),
+      )
+    else await p.files.change({ setting: 'inbox', path: name }, mode === 'delete' ? null : 'other')
+    assert.equal(await match.confirm(), null, mode)
+    assert.equal((await match.candidate()).candidate, undefined, mode)
+    assert.equal((await packet(c, 'first', 0, 5, undefined, undefined, name)).status, 200)
+    assert.equal(view(p).saved, ['folder', 'delete'].includes(mode) ? name : 'same (1).txt')
+    await click(p, 'stop')
+  }
+})
+test('ZIP warning survives duplicate detection and eviction removes the fingerprint', async () => {
+  const p = create(),
+    name = 'bad.zip',
+    parts = ['PK-broken']
+  const c = await receiveAgain(p, name, parts)
+  assert.match((await lookup(c, name, parts).confirm()).warning, /结尾/)
+  let next
+  for (let i = 0; i < 15; i++) next = await receiveAgain(p, 'file' + i, ['a'])
+  assert.equal(p.storage.get('history').length, 15)
+  assert.equal(await lookup(next, name, parts).confirm(), null)
+  assert.equal(p.files.text({ setting: 'inbox', path: name }), 'PK-broken')
   await click(p, 'stop')
 })

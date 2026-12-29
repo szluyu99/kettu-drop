@@ -4,11 +4,11 @@ const target = (path, where) => ({
   setting: 'inbox',
   path: where.subdir ? where.subdir + '/' + path : path,
 })
-const validChild = (value) =>
-  typeof value === 'string' &&
-  value.length <= 64 &&
-  !value.startsWith('.') &&
-  !/[\\/:\x00-\x1f\u202e]/.test(value)
+// Reject path separators, controls and directional overrides in displayed names.
+const validName = (name) =>
+  typeof name === 'string' && !!name && !/[\\/:\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(name)
+const component = (name) => validName(name) && !name.startsWith('.')
+const validChild = (value) => value === '' || (component(value) && value.length <= 64)
 async function locationSettings() {
   const [grant, pref] = await Promise.all([
     kettu.call('settings.get', 'inbox'),
@@ -44,8 +44,75 @@ async function remember(s) {
     note: s.warning || s.zip || '分块校验通过',
     root: s.root,
   }
+  // Each Base64 SHA-256 is 44 characters. Even at 8 GiB the ordered
+  // manifest fits one crypto call. Only a compact summary goes into storage.
+  if (s.version && s.checks.length === Math.ceil(s.size / chunk)) {
+    const digest = await kettu.call('crypto.sha256', { data: s.checks.join('') }).catch(() => null)
+    if (digest)
+      item.match = {
+        original: s.name,
+        chunk,
+        first: s.checks[0],
+        digest: digest.base64,
+        version: s.version,
+        warning: s.warning,
+      }
+  }
   const items = await history()
   await kettu.call('storage.set', 'history', [item, ...items].slice(0, 15))
+}
+
+// The check is advisory and never claims a writer or consumes the QR.
+// Neither stage returns stored hashes, directory paths or a list of names.
+async function duplicate(s, headers, confirm = false) {
+  const root = s.root
+  const idle = () =>
+    live === s &&
+    s.root === root &&
+    !s.source &&
+    !s.size &&
+    !s.verifying &&
+    !s.testing &&
+    !s.pending.size &&
+    !s.draining &&
+    transition?.action !== 'apply' &&
+    Date.now() < s.until
+  const first = headers['x-file'],
+    size = Number(headers['x-size']),
+    digest = headers['x-digest']
+  if (
+    !first ||
+    !idle() ||
+    !Number.isSafeInteger(size) ||
+    size < 1 ||
+    size > limit ||
+    (confirm && (!digest || Number(headers['x-revision']) !== s.revision))
+  )
+    return null
+  try {
+    const name = decodeURIComponent(headers['x-name'] || '')
+    if (!component(name) || name.length > 180) return null
+    for (const item of await history()) {
+      const m = item.match
+      if (
+        !m ||
+        item.root !== root ||
+        item.size !== size ||
+        m.chunk !== chunk ||
+        m.first !== first ||
+        (m.original !== name && item.name !== name) ||
+        (confirm && m.digest !== digest) ||
+        !component(item.name)
+      )
+        continue
+      if (!idle()) return null
+      const disk = await diskSource(target(item.name, s), s.grant, s.subdir).catch(() => null)
+      if (disk?.version === m.version && disk?.size === size && idle()) {
+        return confirm ? { name: item.name, warning: m.warning } : true
+      }
+    }
+  } catch {} // Cache, storage or grant failures must never prevent a normal upload.
+  return null
 }
 async function finder(name) {
   const where = await locationSettings(),
@@ -53,12 +120,7 @@ async function finder(name) {
   if (!root || !root.startsWith('/')) throw Error('请先选择收件目录')
   let args = [root]
   if (name !== undefined) {
-    if (
-      !name ||
-      /[\\/:\x00-\x1f]/.test(name) ||
-      name.startsWith('.') ||
-      !(await history()).some((x) => x.name === name && x.root === root)
-    )
+    if (!component(name) || !(await history()).some((x) => x.name === name && x.root === root))
       throw Error('请在原收件目录中查找')
     const info = await kettu.call('files.stat', target(name, where))
     if (info?.kind !== 'file' || info.link) throw Error('文件已移走或删除')
@@ -156,8 +218,11 @@ async function save(s) {
         body: [s.saved, s.warning].filter(Boolean).join(' · ').slice(0, 500),
       })
       .catch(() => {})
-    if (s === live) note = s.warning ? '已保存 · 请检查 ZIP' : '已保存到收件目录'
-    if (s === live) expire(s, 90000)
+    if (s === live) {
+      note = s.warning ? '已保存 · 请检查 ZIP' : '已保存到收件目录'
+      s.continuous = true
+      expire(s, continueMs)
+    }
     return
   }
   throw Error('同名文件过多')
@@ -165,11 +230,10 @@ async function save(s) {
 
 async function removeTemp(s) {
   if (!s.version || s.saved || s.grant !== (await kettu.call('settings.get', 'inbox'))) return
-  const file = await kettu.call('files.read', {
-    ...target(s.tmp, s),
-    offset: 0,
-    length: 1,
-    as: 'base64',
-  })
-  if (file.version === s.version) await kettu.call('files.delete', target(s.tmp, s))
+  // Delete uses Trash. Empty only our last write, then verify before moving it.
+  const at = target(s.tmp, s)
+  const clean = await kettu.call('files.write', { ...at, version: s.version, text: '' })
+  const file = await kettu.call('files.read', { ...at, length: 1, as: 'base64' })
+  if (file.version === clean.version && s.grant === (await kettu.call('settings.get', 'inbox')))
+    await kettu.call('files.delete', at)
 }

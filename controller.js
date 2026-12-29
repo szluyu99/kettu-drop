@@ -11,24 +11,40 @@ const reply = (body, status = 200) => ({
   body: JSON.stringify(body),
 })
 
+// A cancelled selection must release the UI immediately, even while its network
+// probe is pending. Only the selecting frame can supersede it.
+function cancelSelection(frame, id) {
+  if (!transition?.sharing || transition.frame !== frame || (id && id !== transition.id)) return
+  generation++
+  transition = null
+  discardListener()
+}
+
 async function command(action, ip, pick) {
+  // Reopening a healthy session can reuse its QR. Network polling stays active.
+  if (action === 'open' && live?.reach === 'reachable' && currentIP()) return refresh()
   if (action === 'stop') {
     await stop()
     await refresh()
     return
   }
+  const sharing = ['picked', 'direct', 'down'].includes(action)
+  const task = { action, sharing, frame: pick?.frame, id: pick?.sendId }
+  if (sharing && transition?.sharing && transition.frame === task.frame) {
+    if (task.id && task.id === transition.id) return
+    cancelSelection(task.frame)
+  }
   const ticket = generation
   if (transition) {
+    if (sharing && task.frame) return pickerError(task, '请稍后重试')
     if (action === 'apply') await refresh()
     return
   }
-  transition = true
+  transition = task
   if (['apply', 'open', 'up'].includes(action)) setupIssue = ''
   try {
-    if (action === 'apply') {
-      configuring = true
-      await applySetup(pick)
-    } else if (action === 'folder') await finder()
+    if (action === 'apply') await applySetup(pick)
+    else if (action === 'folder') await finder()
     else if (action === 'reveal' && typeof ip === 'string') await finder(ip)
     else if (action === 'clear') {
       const { root } = await locationSettings()
@@ -37,9 +53,8 @@ async function command(action, ip, pick) {
         'history',
         (await history()).filter((item) => item.root !== root),
       )
-    } else if (action === 'picked' || action === 'direct') await begin('down', pick)
-    else if ((action === 'open' && !live) || action === 'up' || action === 'down')
-      await begin(action === 'down' ? 'down' : 'up')
+    } else if (sharing) await begin('down', action === 'down' ? undefined : pick, ticket, task)
+    else if ((action === 'open' && !live) || action === 'up') await begin('up')
     else if (action === 'refresh' || action === 'open') {
       if (action === 'refresh') selected = ''
       await discover()
@@ -50,19 +65,14 @@ async function command(action, ip, pick) {
     }
   } catch (e) {
     if (ticket !== generation) return
-    if (action === 'direct')
-      await kettu.call(
-        'ui.postMessage',
-        { picker: { error: e.message || '无法发送文件' } },
-        { frame: pick.frame },
-      )
-    else if (action === 'apply') setupIssue = e.message || '检查失败，请重试'
+    if (sharing && task.frame && (task.id || action === 'direct'))
+      return pickerError(task, e.message || '无法发送文件')
+    if (action === 'apply') setupIssue = e.message || '检查失败，请重试'
     else note = e.message || '无法启动，请检查插件权限'
   } finally {
-    configuring = false
-    transition = false
+    if (transition === task) transition = null
   }
-  await refresh()
+  if (ticket === generation) await refresh()
 }
 kettu.on('action.run', async ({ action }) => {
   await command(action)
@@ -83,23 +93,22 @@ kettu.on('view.data', () => ({
 }))
 kettu.on('settings.changed', async ({ key } = {}) => {
   setupIssue = ''
+  const task = transition
+  if (task?.sharing) cancelSelection(task.frame)
   if (key === 'inbox') listing = null
-  if (
-    (key === 'outgoing' && (!live?.source || live.source.at || live.source.frame)) ||
-    (key === 'inbox' && live?.source && !live.source.at)
-  )
-    return refresh()
-  await stop()
+  const activeSetting = live?.source ? live.source.at?.setting : 'inbox'
+  if (!['inbox', 'outgoing'].includes(key) || key === activeSetting) await stop()
+  if (task?.sharing && task.frame && task.id) await pickerError(task, '设置已变化，请重新选择')
   await refresh()
 })
 kettu.on('ui.message', async ({ view, message, frame }) => {
+  if (view !== 'lab' || !message) return
   if (
-    view === 'lab' &&
     frame &&
-    ['listFiles', 'chooseFile', 'parent', 'moreFiles', 'closeFiles'].includes(message?.action)
+    ['listFiles', 'chooseFile', 'parent', 'moreFiles', 'closeFiles'].includes(message.action)
   )
     return directAction(frame, message)
-  if (view === 'lab' && message?.action === 'folders' && frame) {
+  if (message.action === 'folders' && frame) {
     // Only list immediate folders while the settings panel is open.
     const grant = await kettu.call('settings.get', 'inbox')
     if (!grant || grant !== message.grant) return
@@ -111,21 +120,19 @@ kettu.on('ui.message', async ({ view, message, frame }) => {
       await kettu.call('ui.postMessage', { folders, grant }, { frame })
     return
   }
-  if (view === 'lab' && message?.action === 'leave') {
+  if (message.action === 'leave') {
     if (live?.source?.frame === frame && frame && message.id === live.source.id) {
       await stop()
       await refresh()
     }
     return
   }
-  if (view === 'lab' && message?.action === 'slice') {
+  if (message.action === 'slice') {
     if (live?.slice && live.source.frame === frame && message.token === live.slice.token)
       live.slice.finish(message.data)
     return
   }
   if (
-    view !== 'lab' ||
-    !message ||
     ![
       'open',
       'apply',
@@ -143,6 +150,7 @@ kettu.on('ui.message', async ({ view, message, frame }) => {
     return
   await command(message.action, message.ip, {
     frame,
+    sendId: message.sendId,
     grant: message.grant,
     subdir: message.subdir,
     id: message.id,
@@ -155,31 +163,50 @@ kettu.on('network.request', async (r) => {
   const s = live
   if (!s || Date.now() >= s.until || !r.path.startsWith(s.path)) return reply('链接已失效', 404)
   const path = r.path.slice(s.path.length)
+  if (s.cancelling) return reply('正在取消发送，请稍后重试', 409)
   if (!path && r.method === 'GET')
     return {
       headers: { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY' },
       body: phone,
     }
-  if ((path === '/status' || path === '/resume') && r.method === 'GET')
+  const next = path === '/next' && r.method === 'POST' && !s.source
+  if (s.followup && r.headers['x-upload'] !== s.followup && path !== '/status')
+    return reply('请在原页面继续发送', 423)
+  if (next) {
+    const error = await nextUpload(s, r.headers)
+    if (error) return error
+  }
+  if (next || ((path === '/status' || path === '/resume') && r.method === 'GET')) {
+    const resume = path !== '/status' && !s.saved && !s.source
+    const candidate = resume && (await duplicate(s, r.headers))
+    if (s !== live) return reply('链接已失效', 410)
     return reply({
+      candidate: candidate || undefined,
       name: s.name,
       offset: s.offset,
       size: s.size,
       revision: s.revision,
-      ...(path === '/resume' && !s.saved && !s.source ? { checks: s.checks, key: s.key } : {}),
-      warning: s.warning || s.zip,
+      ...(resume ? { checks: s.checks, key: s.key } : {}),
       speed: s.speed,
       chunk,
       limit,
-      done: !!s.saved,
-      timing: s.saved ? timing(s) : undefined,
-      saved: s.saved || '',
+      ...(s.saved ? receipt(s, r.headers['x-upload']) : { done: false, saved: '' }),
       download: !!s.source,
     })
+  }
   if (path === '/file' && (r.method === 'GET' || r.method === 'HEAD') && s.source)
     return serveFile(s, r)
   if (r.method !== 'POST' || s.source) return reply('无效请求', 404)
-  if (configuring) return reply('正在应用设置，请重试', 503)
+  if (transition?.action === 'apply') return reply('正在应用设置，请重试', 503)
+  if (path === '/cancel') return cancelUpload(s, r.headers)
+  if (path === '/duplicate') {
+    const match = await duplicate(s, r.headers, true)
+    if (match && s === live && s.followup) {
+      expire(s, continueMs)
+      await refresh().catch(() => {})
+    }
+    return reply({ duplicate: match, remaining: match && s.followup ? continueMs : undefined })
+  }
   try {
     if (path === '/probe' || path === '/disk') return await probe(s, r, path)
     if (path !== '/part') return reply('无效请求', 404)

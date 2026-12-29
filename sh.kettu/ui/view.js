@@ -23,19 +23,22 @@ $('start').onclick = $('up').onclick = () => send('up')
 $('browse').onclick = () => send('folder')
 $('locate').onclick = () => send('reveal', current.saved)
 $('clear').onclick = () => send('clear')
-$('configured').onclick = () => send('down')
-$('down').onclick = () => $('picker').click()
+$('configured').onclick = () => prepare({ action: 'down' })
+$('choose-mac').onclick = () => $('picker').click()
 $('picker').onchange = () => {
   const file = $('picker').files[0]
   $('picker').value = ''
   if (!file) return
   if (!file.size) {
-    $('note').textContent = '请选择非空文件'
+    const notice = !$('files-panel').hidden
+      ? 'files-error'
+      : $('setup').hidden
+        ? 'note'
+        : 'setup-error'
+    $(notice).textContent = '请选择非空文件'
     return
   }
-  const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
-  pending = { id, file }
-  kettu.postMessage({ action: 'picked', name: file.name, size: file.size, id })
+  prepare({ action: 'picked', name: file.name, size: file.size }, file)
 }
 async function supply(request) {
   const { token, offset, length } = request
@@ -164,7 +167,7 @@ function toggleSetup(open) {
 }
 $('settings').onclick = () => toggleSetup(true)
 $('dismiss').onclick = () => toggleSetup(false)
-$('send-only').onclick = () => $('picker').click()
+$('send-only').onclick = openFiles
 $('apply').onclick = () => {
   const selected = $('destinations').value
   const subdir = selected === '/new' ? $('child').value.trim() : selected
@@ -178,66 +181,88 @@ $('apply').onclick = () => {
   $('apply').textContent = '检查中…'
   kettu.postMessage({ action: 'apply', grant: current.grant, subdir: current.grant ? subdir : '' })
 }
+// A system File has no trusted path. Never substitute a similarly named inbox file.
+// Distinguish old selections from this view without storing every cancelled ID.
+const sender = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-') + ':'
 let page = null,
-  chosen = -1
+  sequence = 0,
+  listId = 0
+const hint = $('files-hint').textContent
+function setPending(selection) {
+  pending = selection
+  $('choices').disabled = !!selection
+  $('files-hint').textContent = selection ? '正在生成下载码…' : hint
+}
+function prepare(message, file) {
+  if (pending) return
+  const id = sender + ++sequence
+  $('files-panel').hidden = false
+  $('hero').hidden = true
+  $('files-error').textContent = ''
+  setPending({ id, file })
+  kettu.postMessage({ ...message, sendId: id, ...(file ? { id } : {}) })
+}
 function fileAction(action, index) {
+  if (pending) return
+  if (action === 'chooseFile' && page?.entries[index]?.kind === 'file')
+    return prepare({ action, token: page.token, index })
   $('files-info').textContent = '读取中…'
-  $('files-send').disabled = true
-  kettu.postMessage({ action, token: page?.token, index })
+  $('file-list').replaceChildren()
+  $('files-parent').hidden = $('files-first').hidden = $('files-more').hidden = true
+  kettu.postMessage({ action, token: page?.token, index, listId: ++listId })
 }
 function closeFiles() {
   if ($('files-panel').hidden) return
   $('files-panel').hidden = true
   $('file-list').replaceChildren()
   $('hero').hidden = !$('setup').hidden
+  kettu.postMessage({ action: 'closeFiles', token: page?.token, sendId: pending?.id })
+  setPending(null)
   page = null
-  chosen = -1
-  send('closeFiles')
 }
-$('direct').onclick = () => {
+function openFiles() {
+  $('inbox-files').hidden = !current.grant
+  if (!current.grant && !current.outgoing) return $('picker').click()
   $('files-panel').hidden = false
   $('hero').hidden = true
-  $('files-path').textContent = current.folder
-  $('files-parent').hidden = $('files-first').hidden = $('files-more').hidden = true
-  fileAction('listFiles')
+  $('files-error').textContent = ''
+  if (current.grant) {
+    $('files-path').textContent = current.folder
+    fileAction('listFiles')
+  }
 }
+$('down').onclick = openFiles
 $('cancel-files').onclick = closeFiles
 $('files-parent').onclick = () => fileAction('parent')
 $('files-first').onclick = () => fileAction('listFiles')
 $('files-more').onclick = () => fileAction('moreFiles')
-$('files-send').onclick = () => {
-  if (chosen >= 0) fileAction('chooseFile', chosen)
-}
 function displayFiles(m) {
   if ($('files-panel').hidden) return
+  if (m.sendId) {
+    if (m.sendId !== pending?.id) return
+    setPending(null)
+    $('files-error').textContent = m.error
+    if (current.grant) fileAction('listFiles')
+    return
+  }
+  if (m.listId !== listId) return
   const list = $('file-list')
   list.replaceChildren()
   page = m
-  chosen = -1
-  $('files-send').disabled = true
   $('files-parent').hidden = !m.dir
   $('files-more').hidden = !m.next
   $('files-first').hidden = !m.paged && !m.error
-  $('files-info').textContent = m.error || (m.entries.length ? '选择文件' : '暂无可发送文件')
+  $('files-info').textContent = m.error || (m.entries.length ? '' : '此目录暂无可发送的文件')
   if (m.error) return
   $('files-path').textContent = current.grant + (m.dir ? '/' + m.dir : '')
   m.entries.forEach(({ name, kind, size: bytes }, index) => {
-    const folder = kind === 'folder'
     const row = document.createElement('button')
     const title = document.createElement('span')
     const hint = document.createElement('span')
     title.textContent = name
-    hint.textContent = folder ? '文件夹 ›' : size(bytes)
+    hint.textContent = kind === 'folder' ? '文件夹 ›' : size(bytes)
     row.append(title, hint)
-    if (!folder) row.setAttribute('aria-pressed', 'false')
-    row.onclick = () => {
-      if (folder) return fileAction('chooseFile', index)
-      if (chosen >= 0) list.children[chosen].setAttribute('aria-pressed', 'false')
-      chosen = index
-      row.setAttribute('aria-pressed', 'true')
-      $('files-send').disabled = false
-      $('files-info').textContent = name
-    }
+    row.onclick = () => fileAction('chooseFile', index)
     list.append(row)
   })
   list.scrollTop = 0
@@ -253,9 +278,7 @@ function renderMeter(m, active) {
     $('percent').textContent = Math.floor(progress.value) + '%'
     $('amount').textContent = size(m.offset) + ' / ' + size(m.size)
   }
-  const rate = m.start
-    ? ((m.offset - (m.base || 0)) * 1000) / Math.max(1, (m.ended || Date.now()) - m.start)
-    : 0
+  const rate = m.start ? (m.offset * 1000) / Math.max(1, (m.ended || Date.now()) - m.start) : 0
   $('speed').textContent = active
     ? rate > 0
       ? size(rate) +
@@ -291,16 +314,22 @@ function display(m) {
     supply(m)
     return
   }
-  if (pending?.id && m.pickId === pending.id) {
-    picked = pending
-    pending = null
+  if (m.sendId?.startsWith(sender) && m.sendId !== pending?.id && m.sendId !== current?.sendId)
+    return
+  if (pending && m.sendId === pending.id) {
+    if (m.pickId === pending.id) picked = pending
+    setPending(null)
   }
   if (picked && m.pickId !== picked.id) picked = null
   if (!current || m.grant !== current.grant || m.subdir !== current.subdir) listedGrant = ''
   if ((m.mode === 'down' && current?.mode !== 'down') || (!m.on && current?.on)) manualSetup = false
   if (current && !current.grant && m.grant && !m.on && !m.setupIssue) manualSetup = true
   const resetFiles =
-    current && (m.grant !== current.grant || m.url !== current.url || current.on !== m.on)
+    current &&
+    (m.grant !== current.grant ||
+      m.displayId !== current.displayId ||
+      current.on !== m.on ||
+      current.saved !== m.saved)
   current = m
   const done = !!m.saved,
     share = m.mode === 'down',
@@ -314,34 +343,37 @@ function display(m) {
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
-      }) + ' 自动关闭'
+      }) + (share ? ' 链接到期' : ' 自动关闭')
     : ''
   $('stop').hidden = !live
   showSetup(m, active)
   if (resetFiles || active || !$('setup').hidden) closeFiles()
   if (!$('files-panel').hidden) $('hero').hidden = true
-  $('direct').hidden = !!active || !m.grant
   if (!active) resetStop()
   $('tag').textContent = share ? 'Mac → 手机' : '手机 → Mac'
-  $('hero').classList.toggle('compact', done || !live || !m.url)
+  $('hero').classList.toggle('compact', done || m.followup || !live || !m.url)
   $('hero').classList.toggle('busy', !!active)
   $('actions').hidden = !!active
   $('locate').hidden = !done || !m.history?.some((x) => x.name === m.saved)
   $('title').textContent = !live
     ? '服务已关闭'
-    : done
-      ? '收件完成'
-      : active
-        ? share
-          ? '正在发送'
-          : '正在接收'
-        : share
-          ? '扫码下载到手机'
-          : '扫码传到 Mac'
+    : m.followup
+      ? '等待手机发送'
+      : done
+        ? '收件完成'
+        : active
+          ? share
+            ? '正在发送'
+            : '正在接收'
+          : share
+            ? '扫码下载到手机'
+            : '扫码传到 Mac'
   $('detail').textContent = m.name
     ? (m.saved || m.name) + (active ? '' : ' · ' + size(m.size))
     : live
-      ? '手机与 Mac 需连接同一局域网'
+      ? m.followup
+        ? '可在原页面继续选择文件'
+        : '手机与 Mac 需连接同一局域网'
       : '开启服务后生成收件码'
   renderMeter(m, active)
   $('rates').hidden = !m.speed || !!active || done
@@ -365,13 +397,11 @@ function display(m) {
       ' ms'
   }
   $('note').textContent = done
-    ? m.warning || m.zip || '分块校验通过'
+    ? m.warning || m.zip || '分块校验通过 · 手机可继续发送'
     : share
       ? m.picked
         ? '保持页面打开 · 支持重复下载'
-        : m.direct
-          ? '目录直发 · 仅共享所选文件'
-          : '仅共享所选文件'
+        : '仅共享所选文件'
       : active
         ? '分块校验 · 断点续传'
         : ''
@@ -380,9 +410,9 @@ function display(m) {
   $('outbound').hidden = share
   $('browse').disabled = !m.folder
   $('configured').hidden = !!active || !m.outgoing
-  $('configured').textContent = '发送 ' + (m.outgoing || '已指定文件')
-  $('up').hidden = !live || active || (!done && !share)
-  $('up').textContent = share ? '切换至收件' : '继续收件'
+  $('configured').textContent = m.outgoing ? '预设文件 · ' + m.outgoing : ''
+  $('up').hidden = !live || active || (!done && !share && !m.followup)
+  $('up').textContent = share ? '切换至收件' : '更换收件码'
   $('ip').replaceChildren()
   for (const n of m.networks) $('ip').add(new Option(n.ip + ' · ' + n.name, n.ip))
   $('ip').value = m.ip
@@ -397,11 +427,11 @@ function display(m) {
     lastHistory = key
     renderHistory(items)
   }
-  const show = !!m.url && !done
+  const show = !!m.url && !done && !m.followup
   $('qr').hidden = !show
   $('empty').hidden = show
-  $('success').hidden = !done
-  $('offline').hidden = done
+  $('success').hidden = !done && !m.followup
+  $('offline').hidden = done || m.followup
   if (!show || m.url !== lastURL) document.querySelector('details').open = false
   document.querySelector('details').hidden = !show
   $('link').value = show ? m.url : ''
@@ -413,6 +443,7 @@ function display(m) {
   }
   if (!show) $('qr').removeAttribute('src')
   lastURL = show ? m.url : ''
+  $('app').hidden = false
 }
 function renderHistory(items) {
   const history = $('history')
@@ -439,7 +470,7 @@ function renderHistory(items) {
   }
 }
 window.addEventListener('pagehide', () => {
-  if (!$('files-panel').hidden) send('closeFiles')
+  closeFiles()
   if (picked) kettu.postMessage({ action: 'leave', id: picked.id })
 })
 kettu.onMessage(display)

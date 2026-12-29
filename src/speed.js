@@ -23,20 +23,7 @@ async function measureDisk(s, data) {
     }
     return Math.round((1000 * rounds * chunk) / Math.max(1, Date.now() - start))
   } finally {
-    if (test.version && test.grant === (await kettu.call('settings.get', 'inbox'))) {
-      // files.delete uses Trash. Empty our own scratch file before moving it there.
-      try {
-        const clean = await kettu.call('files.write', {
-          ...target(test.tmp, test),
-          mode: 'replace',
-          version: test.version,
-          text: '',
-        })
-        test.version = clean.version
-      } finally {
-        await removeTemp(test)
-      }
-    }
+    await removeTemp(test)
   }
 }
 // Measure calls over the same payload and the same bridge as uploads. These

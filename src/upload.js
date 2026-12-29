@@ -49,14 +49,20 @@ function timing(s) {
   const count = s.checks.length
   return { hash: s.hashMs / count, write: s.writeMs / count }
 }
-const ack = (s) =>
-  reply({
-    offset: s.offset,
-    done: !!s.saved,
-    timing: s.saved ? timing(s) : undefined,
-    saved: s.saved || '',
+const continueMs = 10 * 60 * 1000
+function receipt(s, id) {
+  return {
+    done: true,
+    revision: s.revision,
+    saved: s.saved,
+    size: s.size,
+    timing: timing(s),
     warning: s.warning || s.zip || '',
-  })
+    remaining: id === s.writer.id ? Math.max(0, s.until - Date.now()) : 0,
+  }
+}
+const ack = (s, id = s.writer?.id) =>
+  reply({ offset: s.offset, ...(s.saved ? receipt(s, id) : { done: false }) })
 function cancelWaiting(s, answer) {
   for (const item of s.pending.values()) item.resolve(answer)
   s.pending.clear()
@@ -72,7 +78,7 @@ async function append(s, item) {
   })
   s.version = write.version
   if (write.size !== s.offset + n) throw Error('写入长度错误')
-  if (live !== s) return
+  if (live !== s || s.cancelling) return
   // Out-of-order packets alone must not reserve the file or the two-hour window.
   if (!s.offset) {
     const { name, size, key } = s.writer
@@ -98,7 +104,8 @@ async function drain(s) {
     s.writing = pos
     try {
       await append(s, item)
-      item.resolve(live === s ? ack(s) : reply('已关闭', 410))
+      if (s.cancelling && !s.saved) item.resolve(reply('发送已取消', 423))
+      else item.resolve(live === s ? ack(s) : reply('已关闭', 410))
     } catch {
       note = '写入失败，请检查收件目录和磁盘空间'
       const failure = reply(note, 507)
@@ -112,10 +119,87 @@ async function drain(s) {
   }
   s.draining = null
 }
-// A writer is bound atomically after digest validation, before any enqueue.
-// Revision + verified offset form a snapshot: a late request can never take
-// ownership back after a different page has resumed this transfer.
 const leaseMs = 8000
+// Keep the listener, retire old packets and give the next file a distinct temp path.
+function resetUpload(s, followup = null) {
+  s.revision++
+  Object.assign(s, {
+    writer: null,
+    followup,
+    saved: '',
+    finalName: '',
+    warning: '',
+    zip: '',
+    ended: 0,
+    version: null,
+    key: null,
+    name: '',
+    size: 0,
+    offset: 0,
+    checks: [],
+    start: 0,
+    updated: 0,
+    hashMs: 0,
+    writeMs: 0,
+    displayId: ++displaySerial,
+    tmp: '.drop-' + s.path.slice(1) + '-' + s.revision + '.part',
+  })
+  note = followup ? '等待继续发送' : '等待扫码'
+}
+
+async function nextUpload(s, headers) {
+  const id = headers['x-upload'],
+    revision = Number(headers['x-revision'])
+  // The first response may have been lost before the phone sent any data.
+  if (s.followup && s.followup === id && revision + 1 === s.revision) return
+  if (!s.saved || s.writer.id !== id || revision !== s.revision)
+    return reply('收件状态已变化，请刷新页面', 423)
+  if (s.draining || transition) return reply('正在保存，请稍后重试', 409)
+  let where
+  try {
+    where = await locationSettings()
+    await validateFolder(where)
+  } catch {
+    return reply('请检查 Mac 收件目录', 507)
+  }
+  if (live !== s || Date.now() >= s.until) return reply('链接已失效', 410)
+  if (transition || revision !== s.revision || where.grant !== s.grant)
+    return reply('收件状态已变化，请重试', 409)
+  Object.assign(s, where)
+  resetUpload(s, id)
+  expire(s, continueMs)
+  await refresh().catch(() => {})
+}
+
+async function cancelUpload(s, headers) {
+  const id = headers['x-upload'],
+    revision = Number(headers['x-revision'])
+  if (!/^[a-f0-9]{32}$/.test(id) || !Number.isSafeInteger(revision)) return reply('请求无效', 400)
+  if (s.saved) return ack(s, id)
+  const owner = s.writer
+  if (!owner && revision < s.revision) return reply({ revision: s.revision })
+  if (revision !== s.revision && !(owner?.id === id && revision === owner.revision))
+    return reply('任务已变化，请刷新页面', 423)
+  if (s.testing || (owner && owner.id !== id && (s.verifying || Date.now() < owner.until)))
+    return reply('其他页面正在发送，请稍后重试', 409)
+
+  s.cancelling = true
+  try {
+    cancelWaiting(s, reply('发送已取消', 423))
+    if (s.draining) await s.draining.catch(() => {})
+    if (s.saved) return ack(s, id)
+    await removeTemp(s).catch(() => {})
+    if (live !== s) return reply('已关闭', 410)
+    if (s.size)
+      expire(s, Math.max(1, Math.min(s.continuous ? continueMs : 3600000, s.until - Date.now())))
+    resetUpload(s)
+    await refresh().catch(() => {})
+    return reply({ revision: s.revision })
+  } finally {
+    s.cancelling = false
+  }
+}
+// Revision and verified offset prevent late packets from reclaiming a transfer.
 function admit(s, headers, meta) {
   const id = headers['x-upload']
   const revision = Number(headers['x-revision']),
@@ -130,8 +214,9 @@ function admit(s, headers, meta) {
   if (!same) {
     if (s.saved || revision !== s.revision || base !== s.offset)
       return reply('收件进度已变化，请重新选择原文件', 423)
-    if (owner && (s.draining || s.pending.size || Date.now() < owner.until))
+    if (owner && (s.draining || s.pending.size || (owner.id !== id && Date.now() < owner.until)))
       return reply('另一个页面正在上传，请稍后重试', 409)
+    s.followup = null
     s.writer = { ...meta, id, revision, base }
     s.revision++
   } else if (base !== owner.base) return reply('续传进度不一致', 400)
@@ -166,10 +251,8 @@ async function receive(s, r) {
   }
   const valid = /^[A-Za-z0-9+/]{43}=$/
   if (
-    !name ||
+    !component(name) ||
     name.length > 180 ||
-    /[\\/:\u0000-\u001f\u202e]/.test(name) ||
-    name.startsWith('.') ||
     !valid.test(hash) ||
     !valid.test(key) ||
     (!offset && key !== hash)
@@ -191,6 +274,7 @@ async function receive(s, r) {
   const hashMs = Math.max(0, Date.now() - hashStart)
   if (digest.base64 !== hash) return reply('分块校验失败', 422)
   if (s !== live) return reply('已停止', 410)
+  if (s.cancelling) return reply('发送已取消', 423)
   if (s.testing) return reply('测速中', 503)
   const denied = admit(s, r.headers, { name, size, key })
   if (denied) return denied

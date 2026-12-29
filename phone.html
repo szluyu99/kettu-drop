@@ -178,6 +178,7 @@
     button:disabled {
       opacity: 0.75;
     }
+    #again,
     #probe {
       color: var(--accent);
       background: transparent;
@@ -197,6 +198,7 @@
     }
     #result,
     #times {
+      overflow-wrap: anywhere;
       background: var(--paper);
       border-radius: 14px;
       text-align: left;
@@ -265,11 +267,12 @@
         />
       </svg>
       <h1>发送至 Mac</h1>
-      <p id="name">单文件最大 8 GiB · 支持断点续传</p>
+      <p id="name">支持多选 · 单文件最大 8 GiB</p>
       <progress hidden value="0" max="100" aria-label="发送进度"></progress>
       <p id="info" role="status"></p>
       <div id="speed"></div>
-      <input type="file" hidden /><button disabled>选择文件并发送</button>
+      <input type="file" multiple hidden /><button disabled>选择文件并发送</button>
+      <button id="again" hidden>仍然发送</button>
       <p id="hint">传输期间请保持页面在前台</p>
       <div id="resume-info"></div>
     </section>
@@ -284,6 +287,7 @@
   <script>
     const $ = (q) => document.querySelector(q),
       btn = $('button'),
+      again = $('#again'),
       input = $('input'),
       bar = $('progress'),
       info = $('#info'),
@@ -300,23 +304,28 @@
             ? (n / 1024).toFixed(1) + ' KiB'
             : (n / 1048576).toFixed(1) + ' MiB'
     const speed = $('#speed')
-    async function call(action, headers = {}, body = null) {
+    async function call(action, headers = {}, body = null, signal) {
+      signal?.throwIfAborted()
       const ctrl = new AbortController(),
-        timer = setTimeout(() => ctrl.abort(), 40000)
+        abort = () => ctrl.abort(),
+        timer = setTimeout(abort, action === 'cancel' ? 8000 : 40000)
+      signal?.addEventListener('abort', abort)
       try {
         const r = await fetch(path + '/' + action, {
           method: body ? 'POST' : 'GET',
+          cache: 'no-store',
           headers,
           body,
           signal: ctrl.signal,
         })
         if (r.status === 404 || r.status === 410)
-          throw Object.assign(Error('链接已失效，请重新扫码'), { fatal: true })
+          throw Object.assign(Error('链接已失效，请重新扫码'), { fatal: true, expired: true })
         const a = await r.json()
         if (!r.ok) throw Object.assign(Error(a), { fatal: ![409, 422, 503].includes(r.status) })
         return a
       } finally {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
       }
     }
     const probeButton = $('#probe'),
@@ -426,23 +435,26 @@
       }
       return { read, close }
     }
-    async function upload(file, s, progress, ready) {
+    const uploadId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+      b.toString(16).padStart(2, '0'),
+    ).join('')
+    async function upload(file, s, progress, ready, first, signal) {
       const reader = createReader(file.size)
+      signal.addEventListener('abort', reader.close)
       try {
-        return await transfer(file, s, progress, ready, reader.read)
+        return await transfer(file, s, progress, ready, reader.read, first, signal)
       } finally {
         reader.close()
       }
     }
-    async function transfer(file, s, progress, ready, read) {
-      const uploadId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-        b.toString(16).padStart(2, '0'),
-      ).join('')
+    async function transfer(file, s, progress, ready, read, first, signal) {
       const partAt = (pos) => file.slice(pos, pos + s.chunk)
       const verifyStart = performance.now()
       await verifyPrefix(file, s, read, (n, total) => {
+        signal.throwIfAborted()
         info.textContent = '续传校验 · ' + Math.floor((100 * n) / total) + '%'
       })
+      signal.throwIfAborted()
       if (s.checks.length) {
         const elapsed = performance.now() - verifyStart
         $('#resume-info').textContent =
@@ -454,7 +466,7 @@
             : (elapsed / 1000).toFixed(1) + ' 秒')
       }
       ready()
-      let first = s.offset === 0 ? await read(partAt(0)) : null
+      if (!first && !s.offset) first = await read(partAt(0))
       const key = first?.hash || s.checks[0]
       if (!key || (s.key && s.key !== key)) throw Error('请选择原文件')
       let next = s.offset === file.size ? Math.floor((file.size - 1) / s.chunk) * s.chunk : s.offset
@@ -489,7 +501,7 @@
         for (let i = 0; !stopped; i++) {
           try {
             const sent = performance.now()
-            const a = await call('part', headers, payload)
+            const a = await call('part', headers, payload, signal)
             roundTripMs += performance.now() - sent
             checksumMs += elapsed
             replies++
@@ -501,7 +513,7 @@
             }
             return a
           } catch (e) {
-            if (e.fatal || i >= 8) throw e
+            if (signal.aborted || stopped || e.fatal || i >= 8) throw e
             width = Math.max(1, width - 1)
             good = 0
             speed.textContent = '正在重连 · 进度已保留'
@@ -520,32 +532,55 @@
             next += s.chunk
           }
           const { job, a, error } = await Promise.race(jobs)
+          signal.throwIfAborted()
           jobs.delete(job)
           if (error) throw error
           if (progress(a)) return
         }
-        const final = await call('status')
+        const final = await call('status', { 'X-Upload': uploadId }, null, signal)
+        signal.throwIfAborted()
         if (!progress(final)) throw Error('等待 Mac 保存，请检查桌面提示')
       } finally {
         stopped = true
       }
     }
-    function done(s) {
-      if (!s.done) return false
+    let receiptTimer
+    function complete(remaining, warning) {
       bar.value = 100
-      bar.hidden = btn.hidden = result.hidden = true
+      bar.hidden = btn.hidden = result.hidden = again.hidden = true
+      again.onclick = null
+      probeButton.hidden = true
       $('#devices').setAttribute('hidden', '')
       $('#success').removeAttribute('hidden')
-      $('h1').textContent = '已送达'
       title.classList.add('file')
-      hint.classList.toggle('warning', !!s.warning)
-      btn.disabled = true
-      btn.textContent = '已送达'
+      hint.classList.toggle('warning', !!warning)
+      hint.textContent = warning || (remaining ? '10 分钟内可继续发送' : '可关闭页面')
+      if (remaining !== 0) {
+        btn.hidden = btn.disabled = false
+        btn.textContent = '继续发送'
+        btn.onclick = () => pick()
+      }
+      if (remaining) {
+        receiptTimer = setTimeout(() => {
+          btn.hidden = true
+          $('#state').textContent = '已过期'
+          $('#state').classList.remove('connected')
+          if (!warning) hint.textContent = '请重新扫码发送'
+        }, remaining)
+      }
+    }
+    function done(s, batch) {
+      if (!s.done) return false
+      previous.revision = s.revision
+      previous.next = s.remaining > 0
+      if (batch) return true
+      complete(s.remaining, s.warning)
+      $('h1').textContent = '已送达'
       title.textContent = s.saved
-      info.textContent = '已保存到 Mac 收件目录'
-      hint.textContent = s.warning || '传输完成，可关闭页面。'
+      info.textContent = mb(s.size) + ' · 已保存到 Mac'
       if (s.timing) {
         $('#timing').hidden = false
+        $('#timing summary').textContent = '分块耗时'
         $('#times').textContent =
           [
             ['手机校验', s.client?.hash],
@@ -557,23 +592,228 @@
             .map(([label, n]) => label + '　' + n.toFixed(1) + ' ms')
             .join('\n') + '\n每块平均耗时，往返已含 Mac 处理时间。'
       }
-      probeButton.hidden = true
       return true
     }
-    async function run(f) {
+    let previous,
+      switching = false
+    async function checkDuplicate(file, s, headers, first, signal, position) {
+      $('h1').textContent = '正在核对文件' + position
+      info.textContent = '核对内容中…'
+      bar.hidden = true
+      const reader = createReader(file.size)
+      try {
+        const digest = await fileDigest(file, s.chunk, first.hash, reader.read, (n, total) => {
+          signal.throwIfAborted()
+          info.textContent = '内容校验 · ' + Math.floor((n * 100) / total) + '%'
+        })
+        const answer = await call(
+          'duplicate',
+          { ...headers, 'X-Revision': String(s.revision), 'X-Digest': digest },
+          '1',
+          signal,
+        )
+        if (answer.duplicate) return { ...answer.duplicate, remaining: answer.remaining }
+      } catch {
+        // A cache miss or a failed check must not prevent the actual upload.
+        return null
+      } finally {
+        reader.close()
+      }
+    }
+    function showDuplicate(file, match) {
+      $('h1').textContent = '文件已存在'
+      title.textContent = match.name + ' · ' + mb(file.size)
+      info.textContent = 'Mac 已有相同内容，已跳过上传'
+      hint.textContent = match.warning || '仍然发送会另存一份，原文件不变。'
+      hint.classList.toggle('warning', !!match.warning)
+      btn.textContent = '选择其他文件'
+      btn.onclick = () => pick()
+      btn.hidden = btn.disabled = false
+      secondary('仍然发送', () => run(file, true))
+    }
+    function secondary(label, action) {
+      again.textContent = label
+      again.onclick = action
+      again.hidden = false
+    }
+    function pick(replace = false, single = false) {
+      switching = replace
+      input.multiple = !single
+      input.click()
+    }
+    input.onchange = () => {
+      const files = Array.from(input.files)
+      input.value = ''
+      const replace = switching
+      switching = false
+      if (files.length > 1)
+        return sendBatch({ files, replace, rows: [], saved: 0, skipped: 0, bytes: 0 })
+      if (files.length) return run(files[0], false, replace)
+    }
+    function invalid(file) {
+      if (!file.size) return '空文件'
+      if (file.size > previous.limit) return '超过 8 GiB'
+      if (
+        !file.name ||
+        file.name.length > 180 ||
+        /^\.|[\\/:\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(file.name)
+      )
+        return '文件名无效'
+    }
+    // Advance only on a receipt, a verified duplicate or a local validation error.
+    async function sendBatch(batch) {
+      const { files, rows } = batch
+      while (rows.length < files.length) {
+        const file = files[rows.length]
+        const reason = invalid(file)
+        if (reason) {
+          rows.push(
+            reason + ' · ' + file.name.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ''),
+          )
+          continue
+        }
+        const entry = await run(file, false, batch.replace, batch)
+        if (!entry) return
+        if (entry.saved) {
+          batch.saved++
+          batch.bytes += file.size
+        } else batch.skipped++
+        if (entry.warning) batch.warning = true
+        batch.attempt = undefined
+        rows.push(
+          (entry.saved ? '已送达 · ' + entry.saved : '已存在 · ' + entry.name) +
+            (entry.warning ? ' · ' + entry.warning : ''),
+        )
+        batch.remaining = entry.remaining
+      }
+      const failed = files.length - batch.saved - batch.skipped
+      if (failed === files.length) {
+        info.classList.add('error')
+        info.textContent = '没有可发送的文件'
+      } else {
+        complete(batch.remaining, failed || batch.warning ? '请查看发送明细' : '')
+        $('h1').textContent = failed ? '部分未发送' : batch.saved ? '发送完成' : '文件已存在'
+        title.textContent = [
+          batch.saved && '已送达 ' + batch.saved + ' 个',
+          batch.skipped && '重复 ' + batch.skipped + ' 个',
+          failed && '未发送 ' + failed + ' 个',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        info.textContent = batch.saved ? mb(batch.bytes) + ' · 已保存到 Mac' : '已跳过重复文件'
+        speed.textContent = $('#resume-info').textContent = ''
+      }
+      $('#timing').hidden = false
+      $('#timing summary').textContent = '发送明细'
+      $('#times').textContent = rows.join('\n')
+    }
+    function offerSwitch(file) {
+      if (file) secondary('改发此文件', () => run(file, false, true))
+      else secondary('改发其他文件', () => pick(true))
+      hint.textContent = '改发将放弃当前进度'
+    }
+    async function run(f, force = false, replace = false, batch = null) {
+      const task = new AbortController(),
+        { signal } = task
+      const position = batch ? ' · ' + (batch.rows.length + 1) + ' / ' + batch.files.length : ''
+      const cancel = async () => {
+        task.abort()
+        await run(null, false, true)
+        if (batch && !info.classList.contains('error'))
+          hint.textContent = '已停止批量发送，已保存的文件不受影响'
+      }
       btn.disabled = true
+      btn.onclick = null
+      again.hidden = true
+      again.onclick = null
+      hint.classList.remove('warning')
+      if (f) {
+        clearTimeout(receiptTimer)
+        $('#success').setAttribute('hidden', '')
+        $('#devices').removeAttribute('hidden')
+        $('#timing').hidden = true
+        $('#timing').open = false
+        $('h1').textContent = batch ? '正在发送' + position : '正在准备'
+        bar.value = 0
+        if (batch) secondary('取消剩余发送', cancel)
+        title.textContent = f.name
+        hint.textContent = '请保持页面在前台'
+        btn.hidden = probeButton.hidden = result.hidden = true
+        speed.textContent = ''
+      }
       try {
         $('#resume-info').textContent = ''
         info.classList.remove('error')
         info.textContent = ''
-        $('#state').textContent = '连接中'
-        $('#state').classList.remove('connected')
-        const s = await call(f ? 'resume' : 'status')
+        const reason = f && invalid(f)
+        if (reason) throw Error(reason + '，请重新选择')
+        if (!batch) {
+          $('#state').textContent = '连接中'
+          $('#state').classList.remove('connected')
+        }
+        // Read a replacement before retiring the old transfer. Reuse these bytes on upload.
+        let first =
+          f && !force && (previous.next || replace || !previous.size)
+            ? await prepareBlock(f.slice(0, previous.chunk))
+            : null
+        signal.throwIfAborted()
+        if (replace) {
+          $('h1').textContent = f ? '正在切换文件' : '正在取消'
+          btn.hidden = true
+          speed.textContent = ''
+          const reset = await call(
+            'cancel',
+            { 'X-Upload': uploadId, 'X-Revision': String(previous.revision) },
+            '1',
+          )
+          signal.throwIfAborted()
+          if (reset.done) {
+            $('#state').textContent = '已连接'
+            $('#state').classList.add('connected')
+            done(reset)
+            if (f) info.textContent = '原文件已保存，请重新选择新文件'
+            return
+          }
+          previous.revision = reset.revision
+          if (batch) batch.replace = false
+        }
+        const headers = first
+          ? { 'X-Name': encodeURIComponent(f.name), 'X-Size': String(f.size), 'X-File': first.hash }
+          : {}
+        headers['X-Upload'] = uploadId
+        const next = f && previous.next
+        if (next) headers['X-Revision'] = String(previous.revision)
+        const s = await call(
+          next ? 'next' : f ? 'resume' : 'status',
+          headers,
+          next ? '1' : null,
+          signal,
+        )
+        signal.throwIfAborted()
+        if (s.offset || s.chunk !== previous?.chunk) first = null
+        previous = { revision: s.revision, chunk: s.chunk, limit: s.limit, size: s.size }
         $('#state').textContent = '已连接'
         $('#state').classList.add('connected')
         title.classList.toggle('file', !!(s.name || f))
-        if (f && s.done) throw Error('此收件码已使用，请重新扫码')
-        if (done(s)) return
+        // Recover only this file's receipt if the final acknowledgement was lost.
+        if (
+          batch &&
+          s.done &&
+          s.remaining &&
+          s.revision === batch.attempt &&
+          s.name === f.name &&
+          s.size === f.size
+        ) {
+          done(s, batch)
+          return s
+        }
+        if (done(s)) {
+          if (f) {
+            $('h1').textContent = '收件已完成'
+            info.textContent = '本次所选文件未发送'
+          }
+          return
+        }
         if (s.download) {
           $('h1').textContent = '从 Mac 下载'
           $('#devices').classList.add('download')
@@ -603,28 +843,47 @@
             '%'
         }
         if (!f) {
-          btn.onclick = () => input.click()
+          btn.hidden = false
+          btn.onclick = () => pick(false, !!s.name)
           if (s.name) {
             $('h1').textContent = '继续发送'
-            hint.textContent = '选择原文件，校验后从断点继续'
+            offerSwitch()
             title.textContent = s.name
             show()
+          } else {
+            bar.hidden = true
+            $('h1').textContent = '发送至 Mac'
+            title.textContent = '支持多选 · 单文件最大 8 GiB'
+            hint.textContent = replace ? '已取消发送' : '传输期间请保持页面在前台'
           }
           btn.textContent = s.name ? '选择原文件继续' : '选择文件并发送'
           btn.disabled = false
           return
         }
-        if (!f.size || f.size > s.limit) throw Error('请选择 8 GiB 内的非空文件')
-        if (s.name && (f.name !== s.name || f.size !== s.size)) throw Error('文件名称或大小不符')
-        title.textContent = f.name
-        $('h1').textContent = '正在发送'
-        hint.textContent = '请保持页面在前台，中断后可选择原文件续传'
-        btn.hidden = true
+        if (s.name && (f.name !== s.name || f.size !== s.size)) {
+          bar.hidden = true
+          $('h1').textContent = '所选文件不同'
+          info.textContent = '原文件 · ' + s.name
+          btn.hidden = btn.disabled = false
+          btn.textContent = '选择原文件继续'
+          btn.onclick = () => pick(false, true)
+          return offerSwitch(f)
+        }
+        if (!batch) secondary('取消发送', cancel)
+        if (first && s.candidate) {
+          const match = await checkDuplicate(f, s, headers, first, signal, position)
+          signal.throwIfAborted()
+          if (match) return batch ? match : showDuplicate(f, match)
+        }
+        $('h1').textContent = '正在发送' + position
+        hint.textContent = batch
+          ? '传输期间请保持页面在前台'
+          : '请保持页面在前台，中断后可选择原文件续传'
+        if (batch) batch.attempt = s.revision + 1
         show()
-        speed.textContent = ''
-        btn.textContent = '正在发送…'
 
-        let uploadStart,
+        let receipt,
+          uploadStart,
           start,
           base = offset,
           checkpoint = offset,
@@ -653,7 +912,8 @@
               rate > 0
                 ? mb(rate) + '/s · 剩余约 ' + Math.ceil((f.size - offset) / rate) + ' 秒'
                 : '正在确认…'
-            if (done(a)) {
+            if (done(a, batch)) {
+              receipt = a
               speed.textContent = avg > 0 ? '平均 ' + mb(avg) + '/s' : ''
               return true
             }
@@ -661,24 +921,43 @@
           () => {
             uploadStart = performance.now()
           },
+          first,
+          signal,
         )
+        return receipt
       } catch (e) {
+        if (signal.aborted) return
+        task.abort()
+        again.hidden = true
         if (!$('#state').classList.contains('connected')) $('#state').textContent = '未连接'
-        $('h1').textContent = f ? '发送未完成' : '连接失败'
+        $('h1').textContent = f ? '发送未完成' : replace ? '取消未确认' : '连接失败'
         btn.hidden = false
         info.classList.add('error')
         info.textContent = e.message
         speed.textContent = ''
+        if (e.expired) {
+          btn.hidden = true
+          again.onclick = null
+          hint.textContent = '请在 Mac 上重新开启收件'
+          return
+        }
         btn.disabled = false
+        if (batch) {
+          $('h1').textContent = '发送暂停' + position
+          btn.textContent = '重试当前文件'
+          btn.onclick = () => sendBatch(batch)
+          secondary('取消剩余发送', cancel)
+          hint.textContent = '已送达 ' + batch.saved + ' 个 · 重试后继续发送'
+          return
+        }
         btn.textContent = f ? '选择原文件重试' : '重新连接'
-        btn.onclick = f ? () => input.click() : () => run()
+        btn.onclick = f ? () => pick(false, true) : () => run()
+        if (f && previous.next) {
+          btn.textContent = '重新选择文件'
+          hint.textContent = '上一份文件已保存'
+        } else if (f) offerSwitch()
+        else if (replace) secondary('重试取消', () => run(null, false, true))
       }
-    }
-    btn.onclick = () => input.click()
-    input.onchange = () => {
-      const f = input.files[0]
-      input.value = ''
-      if (f) run(f)
     }
     run()
   </script>

@@ -2,7 +2,7 @@
 // selected private interface. No request, filename or secret is sent.
 async function checkLocalAddress(s) {
   const ip = currentIP()
-  if (!s || s !== live || s.reading || (s.size && !s.source)) return
+  if (!s || s.reading || (s.size && !s.source)) return
   const revision = (s.checkId = (s.checkId || 0) + 1)
   let result = 'unknown'
   if (
@@ -23,7 +23,7 @@ async function checkLocalAddress(s) {
       else if (!test.timedOut && test.exitCode === 1) result = 'unreachable'
     } catch {}
   }
-  if (s === live && s.checkId === revision && currentIP() === ip) s.reach = result
+  if (s.checkId === revision && currentIP() === ip) s.reach = result
 }
 
 function privateAddress(ip) {
@@ -33,7 +33,7 @@ function privateAddress(ip) {
   const [a, b] = numbers.map(Number)
   return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
 }
-async function discover() {
+async function discover(ticket = generation) {
   const [route, list] = await Promise.all([
     kettu
       .call('process.run', {
@@ -44,6 +44,7 @@ async function discover() {
       .catch(() => null),
     kettu.call('process.run', { command: '/sbin/ifconfig', args: ['-a'], timeoutMs: 3000 }),
   ])
+  if (ticket !== generation) return
   if (list.exitCode !== 0 || list.timedOut) throw Error('地址查询失败，请重新检测')
   const preferred = route?.stdout.match(/interface:\s*(en\d+)\b/)?.[1]
   const found = []
@@ -62,5 +63,6 @@ async function discover() {
 const currentIP = () => selected || networks[0]?.ip || ''
 function link() {
   const ip = currentIP()
-  return live && ip && live.reach !== 'unreachable' ? live.url.replace('127.0.0.1', ip) : ''
+  if (!live || !ip || live.reach === 'unreachable' || Date.now() >= live.until) return ''
+  return live.url.replace('127.0.0.1', ip)
 }

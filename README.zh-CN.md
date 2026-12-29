@@ -2,6 +2,10 @@
 
 手机和 Mac 连上同一局域网，扫码就能互传文件。手机用浏览器即可，无需安装应用或注册账号。
 
+[Kettu Marketplace](https://kettu.sh/marketplace/@zhenyu/kettu-drop) · [下载安装包](https://github.com/szluyu99/kettu-drop/releases/latest) · [English](https://github.com/szluyu99/kettu-drop#readme)
+
+![Mac 收件二维码与手机扫码后的文件发送页面](.kettu/screenshots/01-share.png)
+
 ## 首次使用
 
 1. 在 Kettu Marketplace 安装 **Kettu Drop**。
@@ -24,6 +28,9 @@
 
 **最近收件**　点图片缩略图可放大预览，按 Esc 关闭。预览在本机按需生成，不单独保存。支持 12 MiB 以内、像素总数不超过 5000 万的 JPEG、PNG、WebP、GIF 和 AVIF 静态预览。其他文件显示分类图标。
 
+<a href=".kettu/screenshots/02-batch.png"><img src=".kettu/screenshots/02-batch.png" width="49%" alt="多选文件后，手机与 Mac 同步显示进度和传输速度"></a>
+<a href=".kettu/screenshots/03-recent.png"><img src=".kettu/screenshots/03-recent.png" width="49%" alt="最近收件中的文件图标、图片缩略图和放大预览"></a>
+
 ## 连接与隐私
 
 文件在局域网内直传，不经过云端。HTTP 未加密，请仅在可信网络使用，勿转发二维码或链接。
@@ -34,4 +41,4 @@ Kettu 将剪贴板读写合为一项权限。插件仅在点击复制时写入�
 
 插件按需监听局域网，读写授权目录，读取你选中的文件。它调用 macOS 工具检测本机网络、在 Finder 中定位文件，并在收件后发送系统通知。
 
-[使用细节与开发说明](https://github.com/szluyu99/kettu-drop/blob/main/docs/development.md) · [English](https://github.com/szluyu99/kettu-drop#readme)
+[使用细节与开发说明](https://github.com/szluyu99/kettu-drop/blob/main/docs/development.md)

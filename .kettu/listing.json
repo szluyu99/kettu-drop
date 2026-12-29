@@ -14,7 +14,8 @@
     }
   },
   "screenshots": [
-    ".kettu/screenshots/receive.jpg",
-    ".kettu/screenshots/mobile.jpg"
+    ".kettu/screenshots/01-share.png",
+    ".kettu/screenshots/02-batch.png",
+    ".kettu/screenshots/03-recent.png"
   ]
 }

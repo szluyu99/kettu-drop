@@ -2,7 +2,9 @@
 
 Scan a QR code to share files between your phone and Mac on the same local network. All you need on your phone is a browser. The transfer pages are in Simplified Chinese.
 
-[中文说明](https://github.com/szluyu99/kettu-drop/blob/main/README.zh-CN.md) · [Plugin ZIP](https://github.com/szluyu99/kettu-drop/releases/latest)
+[中文说明](https://github.com/szluyu99/kettu-drop/blob/main/README.zh-CN.md) · [Kettu Marketplace](https://kettu.sh/marketplace/@zhenyu/kettu-drop) · [Plugin ZIP](https://github.com/szluyu99/kettu-drop/releases/latest)
+
+![Kettu Drop on Mac next to the phone’s file picker page after scanning the QR code](.kettu/screenshots/01-share.png)
 
 ## Get started
 
@@ -27,6 +29,9 @@ For a manual install, extract the plugin ZIP into a permanent location and add t
 **Duplicates** — Drop checks the last 15 receipts for matches in the current folder. It skips verified duplicates. For a single file, tap **仍然发送** to save another copy. Name collisions get a numbered suffix.
 
 **Recent files** — Click a thumbnail to preview the image. Press Esc to close it. Drop generates still previews locally on demand for JPEG, PNG, WebP, GIF and AVIF files up to 12 MiB and 50 megapixels. Other files show type icons.
+
+<a href=".kettu/screenshots/02-batch.png"><img src=".kettu/screenshots/02-batch.png" width="49%" alt="A batch upload showing the same progress and transfer speed on both devices"></a>
+<a href=".kettu/screenshots/03-recent.png"><img src=".kettu/screenshots/03-recent.png" width="49%" alt="Recent files on Mac with thumbnails, Finder shortcuts and a larger image preview"></a>
 
 ## Privacy
 

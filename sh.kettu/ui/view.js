@@ -1,11 +1,13 @@
 const $ = (id) => document.getElementById(id)
 const send = (action, ip) => kettu.postMessage(ip ? { action, ip } : { action })
 const size = (n) =>
-  n < 1024
-    ? Math.round(n) + ' B'
-    : n < 104858
-      ? (n / 1024).toFixed(1) + ' KiB'
-      : (n / 1048576).toFixed(1) + ' MiB'
+  n >= 1073741824
+    ? (n / 1073741824).toFixed(2) + ' GiB'
+    : n < 1024
+      ? Math.round(n) + ' B'
+      : n < 104858
+        ? (n / 1024).toFixed(1) + ' KiB'
+        : (n / 1048576).toFixed(1) + ' MiB'
 let current,
   confirming = false,
   reset,
@@ -19,6 +21,7 @@ kettu.onTheme(theme)
 $('refresh').onclick = () => send('refresh')
 $('start').onclick = $('up').onclick = () => send('up')
 $('browse').onclick = () => send('folder')
+$('locate').onclick = () => send('reveal', current.saved)
 $('clear').onclick = () => send('clear')
 $('configured').onclick = () => send('down')
 $('down').onclick = () => $('picker').click()
@@ -58,17 +61,21 @@ async function supply(request) {
 }
 $('ip').onchange = () => send('select', $('ip').value)
 $('link').onclick = (e) => e.target.select()
+function resetStop() {
+  clearTimeout(reset)
+  confirming = false
+  $('stop').classList.remove('confirm')
+  $('stop-label').textContent = '关闭服务'
+}
 $('stop').onclick = () => {
   if (
     (current.reading || (current.mode === 'up' && current.size && !current.saved)) &&
     !confirming
   ) {
     confirming = true
-    $('stop').textContent = '确认中断传输？'
-    reset = setTimeout(() => {
-      confirming = false
-      $('stop').textContent = '关闭服务'
-    }, 4000)
+    $('stop').classList.add('confirm')
+    $('stop-label').textContent = '确认中断传输？'
+    reset = setTimeout(resetStop, 4000)
     return
   }
   send('stop')
@@ -240,15 +247,23 @@ function renderMeter(m, active) {
   const done = !!m.saved
   const progress = document.querySelector('progress')
   progress.hidden = !active
-  if (active) progress.value = (100 * m.offset) / m.size
+  $('meter').hidden = !active
+  if (active) {
+    progress.value = (100 * m.offset) / m.size
+    $('percent').textContent = Math.floor(progress.value) + '%'
+    $('amount').textContent = size(m.offset) + ' / ' + size(m.size)
+  }
   const rate = m.start
     ? ((m.offset - (m.base || 0)) * 1000) / Math.max(1, (m.ended || Date.now()) - m.start)
     : 0
   $('speed').textContent = active
-    ? size(m.offset) +
-      (rate > 0
-        ? ' · ' + size(rate) + '/s · 约 ' + Math.ceil((m.size - m.offset) / rate) + ' 秒'
-        : ' · 可继续传输')
+    ? rate > 0
+      ? size(rate) +
+        '/s · ' +
+        (m.offset === m.size
+          ? '正在确认'
+          : '剩余约 ' + Math.ceil((m.size - m.offset) / rate) + ' 秒')
+      : '可继续传输'
     : done && rate
       ? '平均 ' + size(rate) + '/s'
       : ''
@@ -295,19 +310,23 @@ function display(m) {
     m.reach === 'unreachable' && !active && !done ? '等待局域网访问' : m.note
   $('light').classList.toggle('live', live && m.reach !== 'unreachable')
   $('expiry').textContent = live
-    ? new Date(m.until).toLocaleTimeString('zh-CN', { hour12: false }) + ' 自动关闭'
-    : '服务未开启'
+    ? new Date(m.until).toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }) + ' 自动关闭'
+    : ''
   $('stop').hidden = !live
   showSetup(m, active)
   if (resetFiles || active || !$('setup').hidden) closeFiles()
   if (!$('files-panel').hidden) $('hero').hidden = true
   $('direct').hidden = !!active || !m.grant
-  if (!active) {
-    clearTimeout(reset)
-    confirming = false
-    $('stop').textContent = '关闭服务'
-  }
-  $('tag').textContent = live ? '局域网直传' : '按需开启'
+  if (!active) resetStop()
+  $('tag').textContent = share ? 'Mac → 手机' : '手机 → Mac'
+  $('hero').classList.toggle('compact', done || !live || !m.url)
+  $('hero').classList.toggle('busy', !!active)
+  $('actions').hidden = !!active
+  $('locate').hidden = !done || !m.history?.some((x) => x.name === m.saved)
   $('title').textContent = !live
     ? '服务已关闭'
     : done
@@ -317,11 +336,13 @@ function display(m) {
           ? '正在发送'
           : '正在接收'
         : share
-          ? '扫码下载'
-          : '扫码发送至 Mac'
+          ? '扫码下载到手机'
+          : '扫码传到 Mac'
   $('detail').textContent = m.name
-    ? (m.saved || m.name) + ' · ' + size(m.size)
-    : '手机与 Mac 需连接同一局域网'
+    ? (m.saved || m.name) + (active ? '' : ' · ' + size(m.size))
+    : live
+      ? '手机与 Mac 需连接同一局域网'
+      : '开启服务后生成收件码'
   renderMeter(m, active)
   $('rates').hidden = !m.speed || !!active || done
   if (m.speed)
@@ -356,6 +377,7 @@ function display(m) {
         : ''
   $('note').classList.toggle('warning', !!m.warning)
   $('down').hidden = !!active
+  $('outbound').hidden = share
   $('browse').disabled = !m.folder
   $('configured').hidden = !!active || !m.outgoing
   $('configured').textContent = '发送 ' + (m.outgoing || '已指定文件')
@@ -365,9 +387,10 @@ function display(m) {
   for (const n of m.networks) $('ip').add(new Option(n.ip + ' · ' + n.name, n.ip))
   $('ip').value = m.ip
   $('mode').textContent = m.ip ? (m.networks.length > 1 ? '可切换' : '自动识别') : '请连接局域网'
-  $('folder').textContent = '收件目录　' + (m.folder || '请在插件详情中选择')
+  $('folder').title = m.folder || ''
+  $('folder').textContent = m.folder || '请在插件详情中选择'
 
-  document.querySelector('summary').textContent = share ? '查看下载链接' : '查看上传链接'
+  $('link-title').textContent = share ? '查看下载链接' : '查看上传链接'
   const items = m.history || []
   const key = JSON.stringify(items)
   if (key !== lastHistory) {
@@ -377,7 +400,9 @@ function display(m) {
   const show = !!m.url && !done
   $('qr').hidden = !show
   $('empty').hidden = show
-  $('empty').textContent = done ? '✓ 已保存' : live ? '未连接' : '未开启'
+  $('success').hidden = !done
+  $('offline').hidden = done
+  if (!show || m.url !== lastURL) document.querySelector('details').open = false
   document.querySelector('details').hidden = !show
   $('link').value = show ? m.url : ''
   if (show && lastURL !== m.url) {

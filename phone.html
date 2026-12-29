@@ -1,101 +1,280 @@
 <!doctype html>
 <html lang="zh-CN">
-  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Kettu Drop</title>
   <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f2f7f5;
+      --paper: #fff;
+      --ink: #142d29;
+      --sub: #576e68;
+      --accent: #07705e;
+      --soft: #d9f4e9;
+      --line: #dfebe6;
+      --warn: #a3461d;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121917;
+        --paper: #1a2623;
+        --ink: #eff7f4;
+        --sub: #b1c5bf;
+        --accent: #7be2c3;
+        --soft: #23483d;
+        --line: #344b43;
+        --warn: #ffb17e;
+      }
+    }
     * {
       box-sizing: border-box;
     }
+    [hidden],
+    :empty:is(#speed, #result, #resume-info) {
+      display: none !important;
+    }
     body {
       margin: 0;
-      background: #eef5f3;
-      color: #123b39;
-      font: 16px/1.6 system-ui;
-      padding: 8vh 5vw;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        16px/1.55 -apple-system,
+        BlinkMacSystemFont,
+        'PingFang SC',
+        system-ui,
+        sans-serif;
+      padding: clamp(22px, 6vh, 70px) 5vw;
+      font-variant-numeric: tabular-nums;
     }
     main {
-      max-width: 440px;
+      max-width: 430px;
       margin: auto;
-      padding: 26px;
-      background: white;
-      border-radius: 24px;
-      box-shadow: 0 14px 40px #09372f0d;
     }
-    small {
-      color: #42736c;
+    header {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 18px;
+      font-weight: 680;
+      letter-spacing: -0.5px;
+      margin: 0 3px 22px;
+    }
+    #state {
+      margin-left: auto;
+      color: var(--sub);
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0;
+    }
+    #state::before {
+      content: '';
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      margin-right: 7px;
+      vertical-align: 2px;
+    }
+    #state.connected {
+      color: var(--accent);
+    }
+    #info.error,
+    #hint.warning {
+      color: var(--warn);
+    }
+    section {
+      text-align: center;
+      padding: clamp(18px, 6vw, 32px);
+      border-radius: 23px;
+      background: var(--paper);
+      box-shadow: 0 6px 24px #0a362f06;
+      border: 1px solid var(--line);
+      overflow-wrap: anywhere;
+    }
+    #devices {
+      display: block;
+      margin: 8px auto 18px;
+      color: var(--accent);
+      width: 180px;
+      max-width: 100%;
+    }
+    #devices.download {
+      transform: scaleX(-1);
+    }
+    #success {
+      background: var(--soft);
+      color: var(--accent);
+      border-radius: 50%;
+      padding: 17px;
+      margin: 8px auto;
     }
     h1 {
-      font-size: 26px;
-      margin: 6px 0 16px;
+      font-size: 25px;
+      letter-spacing: -0.5px;
+      margin: 6px 0;
+      font-weight: 660;
     }
     p {
-      overflow-wrap: anywhere;
-      margin: 12px 0;
+      margin: 0;
     }
-    progress,
-    button {
-      display: block;
+    #name,
+    #hint,
+    #info {
+      font-size: 14px;
+      color: var(--sub);
+    }
+    #name.file {
+      font-weight: 550;
+      color: var(--ink);
+    }
+    #info:not(:empty) {
+      margin-top: 8px;
+    }
+    #hint {
+      margin-top: 15px;
+      font-size: 13px;
+    }
+    progress {
       width: 100%;
-      accent-color: #08786b;
-    }
-    button {
-      font: inherit;
-      font-weight: 600;
+      display: block;
+      appearance: none;
+      background: var(--line);
+      height: 8px;
+      margin: 20px 0 12px;
+      border-radius: 9px;
+      overflow: hidden;
       border: none;
-      background: #08786b;
-      color: white;
-      border-radius: 14px;
-      padding: 14px;
-      margin: 20px 0 14px;
+      accent-color: var(--accent);
     }
-    button:disabled {
-      opacity: 0.72;
+    progress::-webkit-progress-bar {
+      background: var(--line);
+    }
+    progress::-webkit-progress-value {
+      background: var(--accent);
+      border-radius: 8px;
     }
     #speed {
       font-size: 14px;
-      font-variant-numeric: tabular-nums;
-      color: #08786b;
+      color: var(--accent);
+      margin-top: 5px;
       font-weight: 600;
     }
-    #info {
-      font-size: 14px;
-      font-variant-numeric: tabular-nums;
+    button {
+      display: block;
+      cursor: pointer;
+      color: #fff;
+      border: 0;
+      background: #087762;
+      font: inherit;
+      font-weight: 600;
+      min-height: 50px;
+      border-radius: 13px;
+      padding: 13px 12px;
+      margin: 25px 0 0;
+      width: 100%;
     }
-    #hint {
-      font-size: 14px;
-      color: #496461;
+    button:disabled {
+      opacity: 0.75;
     }
     #probe {
-      background: #eef6f3;
-      color: #096c5e;
-      padding: 10px;
-      margin: 12px 0 4px;
+      color: var(--accent);
+      background: transparent;
+      margin: 10px auto 0;
       font-size: 14px;
+      width: fit-content;
+      min-height: 44px;
     }
     #result,
-    #resume-info,
-    #timing {
+    #timing,
+    #resume-info {
       white-space: pre-line;
       font-size: 13px;
-      color: #42736c;
       font-variant-numeric: tabular-nums;
+      color: var(--sub);
+      margin: 12px auto 0;
     }
-    [hidden] {
-      display: none !important;
+    #result,
+    #times {
+      background: var(--paper);
+      border-radius: 14px;
+      text-align: left;
+      padding: 16px 20px;
+      line-height: 1.9;
+    }
+    #result {
+      border: 1px solid var(--line);
+    }
+    summary {
+      cursor: pointer;
+      text-align: center;
+      padding: 8px;
+      color: var(--accent);
     }
   </style>
   <main>
-    <small>KETTU DROP</small>
-    <h1>发送至 Mac</h1>
-    <p id="name">断点续传 · 最大 8 GiB</p>
-    <progress value="0" max="100"></progress>
-    <p id="info" role="status">正在连接 Mac…</p>
-    <div id="speed"></div>
-    <input type="file" hidden /><button disabled>选择文件并发送</button>
-    <p id="hint">传输时保持页面在前台。中断后选择原文件可续传。</p>
+    <header>
+      <svg aria-hidden="true" viewBox="0 0 40 40" width="30" height="30">
+        <rect width="40" height="40" rx="12" fill="#087762" />
+        <path
+          stroke="white"
+          fill="none"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+          stroke-width="2.5"
+          d="M13 28V10l-5 5m5-5 5 5m9-3v18l5-5m-5 5-5-5"
+        />
+      </svg>
+      Kettu Drop
+      <span id="state">连接中</span>
+    </header>
+    <section>
+      <svg
+        id="devices"
+        aria-hidden="true"
+        viewBox="0 0 180 90"
+        fill="none"
+        stroke="currentColor"
+        stroke-linejoin="round"
+        stroke-linecap="round"
+        stroke-width="2"
+      >
+        <circle cx="90" cy="45" r="44" fill="var(--soft)" stroke="none" />
+        <rect x="16" y="20" width="30" height="50" rx="6" fill="var(--paper)" />
+        <path d="M28 25h6m-5 40h4" />
+        <rect x="108" y="27" width="52" height="35" rx="4" fill="var(--paper)" />
+        <path d="M102 62h64q-1 6-7 6h-50q-6 0-7-6Z" fill="var(--paper)" />
+        <path d="M58 45h7m7 0h22m-7-7 7 7-7 7" stroke-width="2.5" />
+      </svg>
+      <svg
+        id="success"
+        hidden
+        aria-hidden="true"
+        viewBox="0 0 32 32"
+        width="74"
+        height="74"
+        fill="none"
+      >
+        <path
+          d="M5 16l7 7L27 8"
+          stroke="currentColor"
+          stroke-width="3"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <h1>发送至 Mac</h1>
+      <p id="name">单文件最大 8 GiB · 支持断点续传</p>
+      <progress hidden value="0" max="100" aria-label="发送进度"></progress>
+      <p id="info" role="status"></p>
+      <div id="speed"></div>
+      <input type="file" hidden /><button disabled>选择文件并发送</button>
+      <p id="hint">传输期间请保持页面在前台</p>
+      <div id="resume-info"></div>
+    </section>
     <button id="probe" hidden>测速 · 约 10 MiB</button>
     <div id="result" role="status"></div>
-    <div id="resume-info"></div>
     <details id="timing" hidden>
       <summary>分块耗时</summary>
       <div id="times"></div>
@@ -113,11 +292,13 @@
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     const path = location.pathname
     const mb = (n) =>
-      n < 1024
-        ? Math.round(n) + ' B'
-        : n < 104858
-          ? (n / 1024).toFixed(1) + ' KiB'
-          : (n / 1048576).toFixed(1) + ' MiB'
+      n >= 1073741824
+        ? (n / 1073741824).toFixed(2) + ' GiB'
+        : n < 1024
+          ? Math.round(n) + ' B'
+          : n < 104858
+            ? (n / 1024).toFixed(1) + ' KiB'
+            : (n / 1048576).toFixed(1) + ' MiB'
     const speed = $('#speed')
     async function call(action, headers = {}, body = null) {
       const ctrl = new AbortController(),
@@ -352,6 +533,12 @@
     function done(s) {
       if (!s.done) return false
       bar.value = 100
+      bar.hidden = btn.hidden = result.hidden = true
+      $('#devices').setAttribute('hidden', '')
+      $('#success').removeAttribute('hidden')
+      $('h1').textContent = '已送达'
+      title.classList.add('file')
+      hint.classList.toggle('warning', !!s.warning)
       btn.disabled = true
       btn.textContent = '已送达'
       title.textContent = s.saved
@@ -377,11 +564,19 @@
       btn.disabled = true
       try {
         $('#resume-info').textContent = ''
+        info.classList.remove('error')
+        info.textContent = ''
+        $('#state').textContent = '连接中'
+        $('#state').classList.remove('connected')
         const s = await call(f ? 'resume' : 'status')
+        $('#state').textContent = '已连接'
+        $('#state').classList.add('connected')
+        title.classList.toggle('file', !!(s.name || f))
         if (f && s.done) throw Error('此收件码已使用，请重新扫码')
         if (done(s)) return
         if (s.download) {
           $('h1').textContent = '从 Mac 下载'
+          $('#devices').classList.add('download')
           title.textContent = s.name
           info.textContent = mb(s.size)
           bar.hidden = true
@@ -391,10 +586,12 @@
           hint.textContent = '临时链接，请勿转发。'
           return
         }
+        result.hidden = !!(s.name || f)
         report(s.speed)
         probeButton.hidden = !!(s.name || f)
         let offset = s.offset
         function show() {
+          bar.hidden = false
           bar.value = (100 * offset) / (s.size || f?.size || 1)
           info.textContent =
             '已确认 ' +
@@ -408,9 +605,11 @@
         if (!f) {
           btn.onclick = () => input.click()
           if (s.name) {
+            $('h1').textContent = '继续发送'
+            hint.textContent = '选择原文件，校验后从断点继续'
             title.textContent = s.name
             show()
-          } else info.textContent = '已连接 · 保留原文件名'
+          }
           btn.textContent = s.name ? '选择原文件继续' : '选择文件并发送'
           btn.disabled = false
           return
@@ -418,6 +617,10 @@
         if (!f.size || f.size > s.limit) throw Error('请选择 8 GiB 内的非空文件')
         if (s.name && (f.name !== s.name || f.size !== s.size)) throw Error('文件名称或大小不符')
         title.textContent = f.name
+        $('h1').textContent = '正在发送'
+        hint.textContent = '请保持页面在前台，中断后可选择原文件续传'
+        btn.hidden = true
+        show()
         speed.textContent = ''
         btn.textContent = '正在发送…'
 
@@ -460,6 +663,10 @@
           },
         )
       } catch (e) {
+        if (!$('#state').classList.contains('connected')) $('#state').textContent = '未连接'
+        $('h1').textContent = f ? '发送未完成' : '连接失败'
+        btn.hidden = false
+        info.classList.add('error')
         info.textContent = e.message
         speed.textContent = ''
         btn.disabled = false

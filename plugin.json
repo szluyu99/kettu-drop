@@ -1,7 +1,7 @@
 {
   "name": "kettu-drop",
   "displayName": "Kettu Drop",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Scan a QR code to share files between a phone and a Mac.",
   "extensions": {
     "sh.kettu": {

@@ -24,7 +24,13 @@
         </div>
         <div class="header-actions">
           <button id="refresh">检测网络</button
-          ><button id="settings" aria-controls="setup" aria-expanded="false">设置</button>
+          ><button id="settings" aria-controls="setup" aria-expanded="false">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path
+                d="M4 7h9m4 0h3M4 17h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"
+              /></svg
+            >设置
+          </button>
         </div>
       </header>
       <div id="service" class="service">
@@ -32,10 +38,13 @@
           <span id="light"></span>
           <div>
             <b id="status">正在识别网络…</b>
-            <div id="expiry"></div>
+            <span id="expiry"></span>
           </div>
         </div>
-        <button id="stop" hidden>关闭服务</button
+        <button id="stop" hidden>
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M12 3v9m-5-7a9 9 0 1 0 10 0" /></svg
+          ><span id="stop-label">关闭服务</span></button
         ><button id="start" class="primary" hidden>开启服务</button>
       </div>
       <section class="setup" id="setup" hidden aria-labelledby="setup-title">
@@ -82,7 +91,7 @@
           <h2 id="files-title">目录直发</h2>
           <button id="cancel-files">取消</button>
         </div>
-        <p class="foot">从授权目录直接读取，适合大文件。手机仅可下载确认分享的文件。</p>
+        <p class="foot">适合大文件。手机仅可下载所选文件。</p>
         <div class="row-top">
           <b id="files-path"></b>
           <button id="files-parent" hidden>上一级</button>
@@ -95,28 +104,71 @@
           <button class="primary" id="files-send" disabled>生成下载码</button>
         </div>
       </section>
+
       <section id="hero" class="hero" hidden>
-        <div class="qr"><img id="qr" hidden alt="扫码传输" /><span id="empty">正在连接…</span></div>
-        <article>
-          <small id="tag">局域网直传</small>
-          <h1 id="title">扫码发送到 Mac</h1>
-          <div id="detail"></div>
-          <progress hidden max="100"></progress>
-          <div id="speed"></div>
-          <div id="note" role="status"></div>
-          <div id="rates" hidden></div>
-          <div id="actions">
-            <button id="up" hidden>继续收件</button
-            ><button class="primary" id="down">发送至手机</button>
-            <button id="direct" hidden>目录直发</button>
-            <button id="configured" hidden>发送已指定文件</button>
-            <input type="file" id="picker" hidden />
+        <div class="transfer">
+          <div class="qr">
+            <img id="qr" hidden alt="扫码传输" />
+            <div id="empty" aria-hidden="true">
+              <span id="success" hidden
+                ><svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M5 12l5 5 9-10" /></svg></span
+              ><span id="offline"
+                ><svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M12 3v9m-5-7a9 9 0 1 0 10 0" /></svg
+              ></span>
+            </div>
           </div>
-          <details hidden>
-            <summary>查看临时链接</summary>
-            <input id="link" readonly aria-label="临时链接" />
-          </details>
-        </article>
+          <article>
+            <small id="tag">局域网直传</small>
+            <h1 id="title">扫码传到 Mac</h1>
+            <div id="detail"></div>
+            <div id="meter" hidden>
+              <div class="measure"><span id="amount"></span><strong id="percent"></strong></div>
+              <progress hidden max="100" aria-label="传输进度"></progress>
+            </div>
+            <div id="speed"></div>
+            <div id="note" role="status"></div>
+            <div id="next">
+              <button id="locate" class="primary" hidden>在 Finder 中显示</button>
+              <button id="up" hidden>继续收件</button>
+            </div>
+            <details hidden>
+              <summary>
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                  <path
+                    d="M9 15l6-6M8 10l-3 3a4.25 4.25 0 0 0 6 6l3-3M10 8l3-3a4.25 4.25 0 0 1 6 6l-3 3"
+                  /></svg
+                ><span id="link-title">查看上传链接</span>
+              </summary>
+              <input id="link" readonly aria-label="临时链接" />
+            </details>
+            <div id="rates" hidden></div>
+          </article>
+        </div>
+        <div id="actions">
+          <div id="outbound">
+            Mac
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 12h14m-6-6 6 6-6 6" />
+            </svg>
+            手机
+          </div>
+          <button class="primary" id="down">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            >发送至手机
+          </button>
+          <button id="direct" hidden title="从授权目录选择，适合大文件">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path
+                d="M3 18V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"
+              /></svg
+            >目录直发
+          </button>
+          <button id="configured" hidden>发送已指定文件</button>
+          <input type="file" id="picker" hidden />
+        </div>
       </section>
       <div id="network">
         <label for="ip">本机地址</label
@@ -124,6 +176,13 @@
         ><small id="mode"></small>
       </div>
       <div id="folder-row" class="folder-row">
+        <div class="destination-label">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path
+              d="M3 18V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"
+            /></svg
+          >收件目录
+        </div>
         <div class="foot" id="folder"></div>
         <button id="browse">打开目录</button>
       </div>
@@ -135,7 +194,13 @@
         </div>
         <div id="history"></div>
       </section>
-      <p class="foot">仅限可信局域网 · HTTP 未加密 · 请勿转发链接</p>
+      <footer>
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path
+            d="M2 8a15 15 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19h.01"
+          /></svg
+        >仅限可信局域网 · HTTP 未加密 · 请勿转发链接
+      </footer>
     </main>
     <script src="./qr.js"></script>
     <script src="./view.js"></script>

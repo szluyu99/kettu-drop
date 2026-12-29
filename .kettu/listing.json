@@ -1,0 +1,21 @@
+{
+  "language": "en",
+  "name": "Kettu Drop · App",
+  "description": "Scan to share files over a LAN with an Apple silicon Mac.",
+  "tags": [
+    "macOS",
+    "LAN",
+    "file-transfer"
+  ],
+  "locales": {
+    "zh-CN": {
+      "name": "Kettu Drop · App",
+      "description": "手机扫码与 Mac 互传文件，原生选取目录，支持续传。"
+    }
+  },
+  "screenshots": [
+    ".kettu/screenshots/01-share.png",
+    ".kettu/screenshots/02-batch.png",
+    ".kettu/screenshots/03-recent.png"
+  ]
+}

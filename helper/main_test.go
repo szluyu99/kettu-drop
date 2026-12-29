@@ -33,6 +33,8 @@ func TestChunks(t *testing.T) {
 	post := func(step string, i int, body []byte, code int) {
 		r := httptest.NewRequest("POST", "http://"+s.host+s.key, bytes.NewReader(body))
 		r.RemoteAddr = "192.168.1.5:3210"
+		r.Header.Set("X-Upload", strings.Repeat("a", 32))
+		r.Header.Set("X-Revision", "0")
 		r.Header.Set("X-Name", "a.zip")
 		r.Header.Set("X-Size", fmt.Sprint(maxChunk+3))
 		r.Header.Set("X-Index", fmt.Sprint(i))
@@ -49,7 +51,7 @@ func TestChunks(t *testing.T) {
 	}
 	post("chunk", 0, part, 200)
 	post("chunk", 0, part, 200)
-	post("chunk", 1, tail[:1], 422)
+	post("chunk", 1, tail[:1], 408)
 	if s.offset != maxChunk {
 		t.Fatal("lost offset")
 	}

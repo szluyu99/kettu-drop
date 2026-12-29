@@ -1,61 +1,26 @@
 // @ts-check
 /// <reference types="@kettuai/plugin-api" />
-/** @typedef {{name:string,size:number,note:string,time:number}} Item */
-/** @typedef {{type:string,done?:string,size?:number,note?:string,text?:string}} EventData */
+/** @typedef {{name:string,size:number,note:string,time:number,folder?:string,original?:string,stamp?:string}} Item */
+/** @typedef {{type:string,name?:string,done?:string,size?:number,note?:string,text?:string,folder?:string,url?:string,stamp?:string,revision?:number}} EventData */
+/** @typedef {{ action:string,name?:string,ip?:string,id?:number,time?:number,url?:string }} Command */
 /** @type {EventData} */
 let state = { type: 'off' }
+let lastError = ''
+let chinese = true
+let running = false
+/** @param {string} zh @param {string} en */
+const label = (zh, en) => (chinese ? zh : en)
 /** @returns {Promise<Item[]>} */
 async function history() {
   const items = await kettu.call('storage.get', 'recent')
   return Array.isArray(items) ? items : []
 }
+/** @param {unknown} payload */
+const post = (payload) => kettu.call('ui.postMessage', payload, { view: 'drop' })
 async function draw(text = '') {
-  await kettu.call('ui.postMessage', { state, items: await history(), text }, { view: 'drop' })
+  const items = (await history()).filter((x) => !x.folder || x.folder === state.folder)
+  await post({ state, items, text })
 }
-// The Finder installer uses /Applications. Keep the per-user location for upgrades.
-const executable = '/Applications/KettuDrop.app/Contents/MacOS/KettuDrop'
-async function launch() {
-  const system = await kettu.call('process.run', {
-    command: '/bin/test',
-    args: ['-x', executable],
-  })
-  let command = executable
-  if (system.exitCode !== 0) {
-    const home = await kettu.call('process.run', { command: '/usr/bin/printenv', args: ['HOME'] })
-    const root = home.stdout.trim()
-    if (home.exitCode !== 0 || !root.startsWith('/') || /[\r\n]/.test(root))
-      throw Error('找不到用户目录，请将 KettuDrop.app 放入应用程序。')
-    command = root + executable
-  }
-  try {
-    return await kettu.call('process.start', { command, args: [] })
-  } catch {
-    throw Error('无法启动 KettuDrop.app。请确认已安装到应用程序目录，并查看 macOS 的启动提示。')
-  }
-}
-/** @type {Promise<{id:string,pid:number}>|null} */
-let starting = null
-let current = '',
-  buffer = '',
-  lastError = ''
-async function start() {
-  if (!starting) starting = launch()
-  try {
-    current = (await starting).id
-    return current
-  } catch (e) {
-    starting = null
-    throw e
-  }
-}
-async function connect() {
-  const id = await start()
-  await kettu.call('process.write', {
-    id,
-    text: JSON.stringify({ action: state.type === 'off' ? 'receive' : 'status' }) + '\n',
-  })
-}
-kettu.on('action.run', () => ({ open: { view: 'drop' } }))
 kettu.on('view.data', async ({ locale }) => ({
   rows: (await history()).map((x, i) => ({ id: String(i), title: x.name })),
   empty: {
@@ -68,81 +33,144 @@ kettu.on('view.data', async ({ locale }) => ({
 async function onState(message) {
   if (!message || typeof message !== 'object' || !('type' in message)) return
   const m = /** @type {EventData} */ (message)
-  if (m.type === 'progress') {
-    if (state.type === 'state' && !state.done)
-      await kettu.call('ui.postMessage', { progress: m }, { view: 'drop' })
+  if (m.type === 'close') {
+    await kettu.call('native.stop')
     return
   }
+  if (m.type === 'progress') {
+    if (state.type === 'state' && !state.done) await post({ progress: m })
+    return
+  }
+  if (m.type === 'thumbnail') return post(m)
   if (m.type === 'error') {
     lastError = m.text || ''
     return draw(lastError)
   }
-  lastError = ''
   if (!['state', 'off', 'received'].includes(m.type)) return
+  lastError = ''
   state = m
   if (m.type === 'received' && m.done) {
     const previous = await history()
-    const item = { name: m.done, size: m.size || 0, time: Date.now(), note: m.note || '' }
+    const item = {
+      name: m.done,
+      original: m.name || m.done,
+      folder: m.folder || '',
+      stamp: m.stamp || '',
+      size: m.size || 0,
+      time: Date.now(),
+      note: m.note || '分块校验通过',
+    }
     await kettu.call('storage.set', 'recent', [item, ...previous].slice(0, 15))
     await kettu
       .call('system.notify', {
-        title: 'Kettu Drop · 文件已保存',
-        body: m.done + '\n' + (m.note || '下载 / Kettu Drop'),
+        title: label('Kettu Drop · 文件已保存', 'Kettu Drop · File saved'),
+        body: m.done + '\n' + (m.note || m.folder || 'Downloads / Kettu Drop'),
       })
       .catch(() => null)
     await kettu.call('views.refresh', { view: 'recent' })
   }
   await draw()
 }
-kettu.on('process.output', async ({ id, stream, text }) => {
-  if (current !== id || stream !== 'stdout') return
-  const lines = (buffer + text).split('\n')
-  buffer = lines.pop() || ''
-  for (const line of lines) {
-    if (current !== id) break
-    if (!line) continue
-    let event
-    try {
-      event = JSON.parse(line)
-    } catch {
-      continue
-    }
-    await onState(event)
-  }
-})
-kettu.on('process.exit', async ({ id, exitCode }) => {
-  if (current !== id) return
-  current = ''
-  starting = null
-  buffer = ''
-  state = { type: 'off' }
-  await draw(exitCode === 0 ? lastError : '收发程序已结束，请重新开启')
+kettu.on('native.message', ({ message }) => onState(message))
+kettu.on('native.exited', async ({ outcome }) => {
+  running = false
+  state = { type: 'off', folder: state.folder }
+  const error =
+    outcome === 'stopped'
+      ? lastError
+      : label(
+          '收发程序已退出，请在插件详情中重新启动。',
+          'The helper exited. Restart it from the plugin page.',
+        )
   lastError = ''
+  await draw(error)
 })
-kettu.on('ui.message', async ({ view, message }) => {
-  if (view !== 'drop' || !message || typeof message !== 'object' || !('action' in message)) return
-  const { action, name } = /** @type {{action:string,name?:string}} */ (message)
-  if (action === 'clear') {
-    await kettu.call('storage.set', 'recent', [])
-    await kettu.call('views.refresh', { view: 'recent' })
-    await draw()
-    return
-  }
-  if (!['open', 'receive', 'send', 'stop', 'folder', 'reveal'].includes(action)) return
-  if (action === 'reveal' && !(await history()).some((x) => x.name === name)) return
+/** @param {Command} m */
+async function command(m) {
+  const { action, name } = m
   try {
-    if (action === 'stop') {
-      lastError = ''
-      if (current)
-        await kettu.call('process.write', { id: current, text: '{"action":"stop"}\n', end: true })
-      else await draw()
+    if (action === 'clear') {
+      const keep = (await history()).filter((x) => x.folder && x.folder !== state.folder)
+      await kettu.call('storage.set', 'recent', keep)
+      if (state.url) await kettu.call('native.send', { action })
+      await kettu.call('views.refresh', { view: 'recent' })
+      return draw()
+    }
+    if (action === 'copyLink') {
+      const url = state.url
+      if (!url || url !== m.url || state.done) return draw()
+      const copied = await kettu.call('system.clipboard.write', url).then(
+        () => true,
+        () => false,
+      )
+      if (url === state.url) await post({ copied, url })
       return
     }
-    if (action === 'open') return await connect()
-    const id = await start()
-    const command = action === 'reveal' ? { action, name } : { action }
-    await kettu.call('process.write', { id, text: JSON.stringify(command) + '\n' })
+    if (action === 'stop') {
+      if (!running) return
+      lastError = ''
+      // Let the helper close the socket and remove any partial file before exiting.
+      await kettu.call('native.send', { action }).catch(() => kettu.call('native.stop'))
+      return
+    }
+    if (action === 'thumbnail' || action === 'reveal') {
+      const item = (await history()).find(
+        (x) =>
+          x.name === name &&
+          (!x.folder || x.folder === state.folder) &&
+          (action === 'reveal' || m.time === x.time),
+      )
+      if (action === 'thumbnail') {
+        if (!state.url || !item || !Number.isSafeInteger(m.id)) return post({ thumbnail: m.id })
+        return kettu.call('native.send', { action, name, id: m.id, items: [item] })
+      }
+      if (!item) return
+    }
+    if (
+      ![
+        'open',
+        'receive',
+        'send',
+        'destination',
+        'folder',
+        'reveal',
+        'renew',
+        'select',
+        'refresh',
+      ].includes(action)
+    )
+      return
+    const op = action === 'open' ? (state.url ? 'status' : 'receive') : action
+    const control = ['renew', 'select', 'refresh'].includes(op)
+    if (control && (!state.url || m.url !== state.url)) return draw()
+    const data = control
+      ? { url: state.url, ...(op === 'select' ? { ip: m.ip } : {}) }
+      : op === 'reveal'
+        ? { name }
+        : op === 'receive'
+          ? { items: await history() }
+          : {}
+    await kettu.call('native.start')
+    running = true
+    await kettu.call('native.send', { action: op, ...data })
   } catch (e) {
-    await draw(e instanceof Error ? e.message : '启动失败，请重试')
+    await draw(
+      e instanceof Error ? e.message : label('启动失败，请重试', 'Failed to start. Please retry.'),
+    )
   }
+}
+kettu.on('action.run', async ({ action }) => {
+  if (action === 'stop') {
+    await command({ action })
+    return
+  }
+  if (action === 'open') {
+    await command({ action })
+    return { open: { view: 'drop' } }
+  }
+})
+kettu.on('ui.message', async ({ view, message, locale }) => {
+  if (view !== 'drop' || !message || typeof message !== 'object' || !('action' in message)) return
+  chinese = (locale || 'zh-CN').startsWith('zh')
+  await command(/** @type {Command} */ (message))
 })

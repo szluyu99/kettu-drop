@@ -11,7 +11,27 @@ const client = (request) =>
 const MiB = 1024 * 1024
 test('phone CRC matches IEEE for tails and across read boundaries', async () => {
   const { crc } = client()
-  for (const n of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 4097, 4 * MiB + 15]) {
+  for (const n of [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    15,
+    16,
+    17,
+    31,
+    32,
+    33,
+    4097,
+    4 * MiB + 15,
+    16 * MiB + 9,
+  ]) {
     const bytes = randomBytes(n)
     assert.equal(await crc(new Blob([bytes])), crc32(bytes))
   }
@@ -60,4 +80,46 @@ test('after a retransmission the next block shrinks even if already prepared', a
     stats,
   )
   assert.deepEqual(lengths, [8, 4, 4, 2])
+})
+
+test('a lost reply only sends the missing suffix or skips a confirmed block', async () => {
+  const code = html.slice(html.indexOf('async function request('), html.indexOf('function action('))
+  const make = Function(
+    'sendChunk',
+    'fetch',
+    'info',
+    'location',
+    'backoff',
+    'id',
+    'revision',
+    code + ';return request',
+  )
+  for (const state of [{ skip: 3 }, { next: 1 }]) {
+    const sent = []
+    const send = async (headers, body, progress) => {
+      sent.push([headers['X-Skip'], await body.text()])
+      if (sent.length === 1) throw Error('interrupted')
+      progress(body.size)
+      return { ok: true, status: 200, json: async () => ({ next: 1 }) }
+    }
+    const fetch = async (_, { headers }) => {
+      assert.equal(headers['X-Step'], 'recover')
+      assert.equal(headers['X-Revision'], '7')
+      return { ok: true, status: 200, json: async () => state }
+    }
+    const request = make(send, fetch, {}, { pathname: '/test' }, async () => {}, 'test', 7)
+    const ack = await request('chunk', { 'X-Length': '6' }, new Blob(['abcdef']), (n) =>
+      assert.equal(n, 6),
+    )
+    assert.equal(ack.next, 1)
+    assert.deepEqual(
+      sent,
+      state.skip
+        ? [
+            [undefined, 'abcdef'],
+            ['3', 'def'],
+          ]
+        : [[undefined, 'abcdef']],
+    )
+  }
 })

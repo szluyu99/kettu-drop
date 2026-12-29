@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,6 +19,8 @@ func TestLostResponseAndCorruptedRetry(t *testing.T) {
 	post := func(data string, expected int) {
 		req := httptest.NewRequest("POST", "http://"+s.host+s.key, bytes.NewBufferString(data))
 		req.RemoteAddr = "127.0.0.1:4181"
+		req.Header.Set("X-Upload", strings.Repeat("a", 32))
+		req.Header.Set("X-Revision", "0")
 		req.Header.Set("X-Name", "test.bin")
 		req.Header.Set("X-Size", "3")
 		req.Header.Set("X-Step", "chunk")
@@ -83,7 +86,7 @@ func TestVariableChunksResume(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest("POST", "http://"+s.host+s.key, bytes.NewReader(data))
 		r.RemoteAddr = "127.0.0.1:3211"
-		for k, v := range map[string]any{"Name": "mixed", "Step": "chunk", "Size": total, "Index": index, "Offset": offset, "CRC": crc32.ChecksumIEEE(data)} {
+		for k, v := range map[string]any{"Upload": strings.Repeat("a", 32), "Revision": 0, "Name": "mixed", "Step": "chunk", "Size": total, "Index": index, "Offset": offset, "CRC": crc32.ChecksumIEEE(data)} {
 			r.Header.Set("X-"+k, fmt.Sprint(v))
 		}
 		w := httptest.NewRecorder()

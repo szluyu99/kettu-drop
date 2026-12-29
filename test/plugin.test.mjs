@@ -2,99 +2,82 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadPlugin } from '@kettuai/plugin-api/testing'
 const click = (p, action, name) =>
-  p.hook('ui.message', { view: 'drop', frame: 'f', message: { action, name } })
-const last = (p) => JSON.parse(p.programs[0].input.trim().split('\n').at(-1))
-test('open, receive split events, notification, reveal, clear', async () => {
+  p.hook('ui.message', { view: 'drop', frame: 'f', locale: 'zh-CN', message: { action, name } })
+test('on demand, one native helper, notification and history', async () => {
   const p = loadPlugin('.')
   assert.equal((await p.hook('action.run', { action: 'open' })).open.view, 'drop')
-  assert.equal(p.programs.length, 0)
+  assert.equal(p.native.starts, 1)
+  assert.equal(p.native.sent.at(-1).action, 'receive')
+  await p.native.say({ type: 'state', url: 'example', offset: 0 })
   await click(p, 'open')
-  assert.equal(last(p).action, 'receive')
-  await p.programs[0].output('{"type":"rece')
-  await p.programs[0].output('ived","size":30,"done":"a.zip","note":"ok"}\n')
+  assert.equal(p.native.sent.at(-1).action, 'status')
+  assert.equal(p.native.starts, 1)
+  await p.native.say({ type: 'progress', offset: 0, sent: 23, size: 30 })
+  assert.equal(p.posted.at(-1).message.progress.sent, 23)
+  assert.equal(p.notices.length, 0)
+  await p.native.say({ type: 'received', done: 'a.zip', size: 30 })
   assert.equal(p.notices.length, 1)
   assert.equal(
     (await p.hook('view.data', { view: 'recent', locale: 'zh-CN' })).rows[0].title,
     'a.zip',
   )
   await click(p, 'reveal', 'a.zip')
-  assert.equal(last(p).name, 'a.zip')
+  assert.equal(p.native.sent.at(-1).name, 'a.zip')
   await click(p, 'clear')
-  assert.equal(p.posted.at(-1).message.items.length, 0)
+  assert.deepEqual(p.posted.at(-1).message.items, [])
 })
-test('only the fixed helper, no arbitrary commands or paths', async () => {
+test('ignore unknown commands and names outside history', async () => {
   const p = loadPlugin('.')
-  await click(p, 'reveal', '../../private')
+  await click(p, 'reveal', '../private')
   await click(p, 'run')
-  assert.equal(p.programs.length, 0)
-  await click(p, 'send')
-  assert.equal(last(p).action, 'send')
-  assert.match(
-    p.programs[0].options.command,
-    /Applications\/KettuDrop.app\/Contents\/MacOS\/KettuDrop$/,
-  )
+  await click(p, 'direct')
+  assert.equal(p.native.starts, 0)
+  await click(p, 'send', '../private')
+  assert.deepEqual(p.native.sent.at(-1), { action: 'send' })
   await click(p, 'stop')
-  assert.equal(p.programs[0].inputEnded, true)
-  await p.programs[0].exit(0)
-  assert.equal(p.posted.at(-1).message.state.type, 'off')
+  assert.equal(p.native.sent.at(-1).action, 'stop')
+  await p.native.say({ type: 'close' })
+  assert.equal(p.native.running, false)
+  assert.equal(p.programs.length, 0)
 })
-
-test('timeout clears old QR, then a new helper starts', async () => {
+test('idle close requests are handled as intentional stops', async () => {
   const p = loadPlugin('.')
-  await click(p, 'open')
-  await p.programs[0].output('{"type":"state","url":"temporary"}\n')
-  assert.equal(p.posted.at(-1).message.state.url, 'temporary')
-  await p.programs[0].exit(0)
-  assert.equal(p.posted.at(-1).message.state.type, 'off')
-  assert.equal(p.posted.at(-1).message.state.url, undefined)
-  await click(p, 'receive')
-  assert.equal(p.programs.length, 2)
-  assert.equal(JSON.parse(p.programs[1].input).action, 'receive')
-})
-test('legacy install location comes from HOME, never from a page', async () => {
-  const p = loadPlugin('.', {
-    processRun: async ({ command }) =>
-      command === '/bin/test' ? { exitCode: 1 } : { stdout: '/tmp/drop test\n' },
-  })
-  await click(p, 'open')
-  assert.equal(
-    p.programs[0].options.command,
-    '/tmp/drop test/Applications/KettuDrop.app/Contents/MacOS/KettuDrop',
-  )
-  await p.programs[0].output('not-json\n{"type":"state","url":"live"}\n')
-  assert.equal(p.posted.at(-1).message.state.url, 'live')
-})
-
-test(
-  'macOS resolves an executable in the Applications directory',
-  { skip: process.platform !== 'darwin' },
-  async () => {
-    const { spawnSync } = await import('node:child_process')
-    const p = loadPlugin('.', {
-      processRun: async ({ command, args }) => {
-        assert.ok(['/bin/test', '/usr/bin/printenv'].includes(command))
-        const r = spawnSync(command, args, { encoding: 'utf8' })
-        if (r.error) throw r.error
-        return { exitCode: r.status, stdout: r.stdout }
-      },
-    })
+  for (let i = 0; i < 4; i++) {
     await click(p, 'open')
-    const path = p.programs[0].options.command
-    assert.ok(
-      [
-        '/Applications/KettuDrop.app/Contents/MacOS/KettuDrop',
-        process.env.HOME + '/Applications/KettuDrop.app/Contents/MacOS/KettuDrop',
-      ].includes(path),
-    )
-  },
-)
-test('in-flight progress is separate from a confirmed block', async () => {
+    await p.native.say({ type: 'state', url: 'temporary' })
+    await p.native.say({ type: 'close' })
+    assert.equal(p.native.running, false)
+    assert.equal(p.posted.at(-1).message.state.type, 'off')
+    assert.equal(p.posted.at(-1).message.state.url, undefined)
+  }
+  assert.equal(p.native.starts, 4)
+})
+test('copy only the current native URL, preview only known items and ignore stale controls', async () => {
   const p = loadPlugin('.')
   await click(p, 'open')
-  const send = (data) => p.programs[0].output(JSON.stringify(data) + '\n')
-  await send({ type: 'state', url: 'tmp', name: 'a', size: 100, offset: 0 })
-  await send({ type: 'progress', sent: 60, size: 100, offset: 0 })
-  assert.equal(p.posted.at(-1).message.progress.sent, 60)
-  assert.equal(p.posted.at(-1).message.progress.offset, 0)
-  assert.equal(p.notices.length, 0)
+  await p.native.say({ type: 'state', url: 'http://host/current', folder: '/tmp/inbox' })
+  const post = (message) => p.hook('ui.message', { view: 'drop', frame: 'f', message })
+  await post({ action: 'copyLink', url: 'old' })
+  assert.notEqual(p.clipboard(), 'old')
+  await post({ action: 'copyLink', url: 'http://host/current' })
+  assert.equal(p.clipboard(), 'http://host/current')
+  const n = p.native.sent.length
+  await post({ action: 'thumbnail', name: 'outside', id: 9 })
+  await post({ action: 'renew', url: 'old' })
+  assert.equal(p.native.sent.length, n)
+  await post({ action: 'renew', url: 'http://host/current' })
+  assert.equal(p.native.sent.at(-1).action, 'renew')
+  await click(p, 'stop')
+})
+
+test('stop is harmless before starting and after the helper exits', async () => {
+  const p = loadPlugin('.')
+  await p.hook('action.run', { action: 'stop' })
+  assert.equal(p.native.starts, 0)
+  assert.equal(p.native.sent.length, 0)
+  await click(p, 'open')
+  await p.native.say({ type: 'close' })
+  const n = p.native.sent.length
+  await click(p, 'stop')
+  assert.equal(p.native.sent.length, n)
 })

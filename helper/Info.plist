@@ -4,10 +4,11 @@
 <key>CFBundleName</key><string>Kettu Drop</string>
 <key>CFBundleDisplayName</key><string>Kettu Drop</string>
 <key>CFBundleIdentifier</key><string>local.kettudrop.transfer</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleShortVersionString</key><string>0.4.5</string>
 <key>CFBundleExecutable</key><string>KettuDrop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>drop.icns</string>
 <key>LSUIElement</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>让手机通过扫码在局域网内收发文件。</string>
 <key>NSDownloadsFolderUsageDescription</key><string>将收到的文件保存到下载目录中的 Kettu Drop 文件夹。</string>

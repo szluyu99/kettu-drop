@@ -1,11 +1,15 @@
-Kettu Drop · macOS / Apple 芯片
+Kettu Drop · App  /  Apple silicon · macOS
 
-1. 把 KettuDrop.app 拖到 Applications。收发程序由插件启动，无需单独打开。
-2. 将 “Kettu Drop” 文件夹复制到 Mac 上的固定位置。打开 Kettu，进入 Marketplace → 添加 → 从文件夹或文件添加，选择复制好的文件夹。
-3. 从 Mac 的 Kettu 侧边栏打开 Kettu Drop。手机连到能访问 Mac 的可信网络，扫码上传。首次使用可能需要本地网络、下载目录和通知权限。
+将磁盘映像中的「Kettu Drop App」文件夹完整复制到固定位置并推出磁盘映像。
+打开 Kettu → Marketplace → 添加 → 从文件夹或文件添加，选择刚复制的文件夹。
+从侧边栏打开 Kettu Drop · App。手机连接同一可信局域网后扫码。
 
-当前构建为本地签名，未经过 Apple 公证。若系统阻止启动，请先核对 GitHub Release 的校验值，或从源码构建。传输使用明文 HTTP，持有二维码并能访问该地址的设备可以收发本次文件。
-详情见 Kettu Drop 文件夹内的 README.md。
+此安装包已包含收发程序。使用临时签名，未经 Apple 公证。
+若系统拦截，请参阅 README.zh-CN.md 的首次打开说明。传输使用明文 HTTP。
 
-English
-Copy KettuDrop.app to Applications and the Kettu Drop folder to a permanent local location. In Kettu, choose Marketplace → Add → From a folder or file and select the copied folder. Open Kettu Drop from the sidebar. Use only on trusted networks. The HTTP link is unencrypted. The helper is ad-hoc signed and has not been notarized by Apple. Build from source if preferred.
+Copy the entire Kettu Drop App folder to a permanent location and eject the disk image.
+In Kettu, add the copied folder via Marketplace → Add → From a folder or file.
+Open Kettu Drop · App in the sidebar and scan the code on a trusted LAN.
+
+This disk image includes the helper. It is ad-hoc signed without Apple notarization.
+For first launch, see README.md. Transfers use unencrypted HTTP.

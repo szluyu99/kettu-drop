@@ -1,94 +1,322 @@
 <!doctype html>
 <html lang="zh-CN">
-  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Kettu Drop</title>
   <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f2f7f5;
+      --paper: #fff;
+      --ink: #142d29;
+      --sub: #576e68;
+      --accent: #07705e;
+      --soft: #d9f4e9;
+      --line: #dfebe6;
+      --warn: #a3461d;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121917;
+        --paper: #1a2623;
+        --ink: #eff7f4;
+        --sub: #b1c5bf;
+        --accent: #7be2c3;
+        --soft: #23483d;
+        --line: #344b43;
+        --warn: #ffb17e;
+      }
+    }
     * {
       box-sizing: border-box;
     }
+    [hidden],
+    :empty:is(#speed, #result, #resume-info) {
+      display: none !important;
+    }
     body {
       margin: 0;
-      background: #eef5f3;
-      color: #123b39;
-      font: 16px/1.6 system-ui;
-      padding: 8vh 5vw;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        16px/1.55 -apple-system,
+        BlinkMacSystemFont,
+        'PingFang SC',
+        system-ui,
+        sans-serif;
+      padding: clamp(22px, 6vh, 70px) 5vw;
+      font-variant-numeric: tabular-nums;
     }
     main {
-      max-width: 440px;
+      max-width: 430px;
       margin: auto;
-      padding: 26px;
-      background: white;
-      border-radius: 24px;
-      box-shadow: 0 14px 40px #09372f0d;
     }
-    small {
-      color: #42736c;
+    header {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 18px;
+      font-weight: 680;
+      letter-spacing: -0.5px;
+      margin: 0 3px 22px;
+    }
+    #state {
+      margin-left: auto;
+      color: var(--sub);
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0;
+    }
+    #state::before {
+      content: '';
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      margin-right: 7px;
+      vertical-align: 2px;
+    }
+    #state.connected {
+      color: var(--accent);
+    }
+    #info.error,
+    #hint.warning {
+      color: var(--warn);
+    }
+    section {
+      text-align: center;
+      padding: clamp(18px, 6vw, 32px);
+      border-radius: 23px;
+      background: var(--paper);
+      box-shadow: 0 6px 24px #0a362f06;
+      border: 1px solid var(--line);
+      overflow-wrap: anywhere;
+    }
+    #devices {
+      display: block;
+      margin: 8px auto 18px;
+      color: var(--accent);
+      width: 180px;
+      max-width: 100%;
+    }
+    #devices.download {
+      transform: scaleX(-1);
+    }
+    #success {
+      background: var(--soft);
+      color: var(--accent);
+      border-radius: 50%;
+      padding: 17px;
+      margin: 8px auto;
     }
     h1 {
-      font-size: 26px;
-      margin: 6px 0 16px;
+      font-size: 25px;
+      letter-spacing: -0.5px;
+      margin: 6px 0;
+      font-weight: 660;
     }
     p {
-      overflow-wrap: anywhere;
-      margin: 12px 0;
+      margin: 0;
     }
-    progress,
-    button {
-      display: block;
+    #name,
+    #hint,
+    #info {
+      font-size: 14px;
+      color: var(--sub);
+    }
+    #name.file {
+      font-weight: 550;
+      color: var(--ink);
+    }
+    #info:not(:empty) {
+      margin-top: 8px;
+    }
+    #hint {
+      margin-top: 15px;
+      font-size: 13px;
+    }
+    progress {
       width: 100%;
-      accent-color: #08786b;
-    }
-    button {
-      font: inherit;
-      font-weight: 600;
+      display: block;
+      appearance: none;
+      background: var(--line);
+      height: 8px;
+      margin: 20px 0 12px;
+      border-radius: 9px;
+      overflow: hidden;
       border: none;
-      background: #08786b;
-      color: white;
-      border-radius: 14px;
-      padding: 14px;
-      margin: 20px 0 14px;
+      accent-color: var(--accent);
     }
-    button:disabled {
-      opacity: 0.72;
+    progress::-webkit-progress-bar {
+      background: var(--line);
+    }
+    progress::-webkit-progress-value {
+      background: var(--accent);
+      border-radius: 8px;
     }
     #speed {
       font-size: 14px;
-      font-variant-numeric: tabular-nums;
-      color: #08786b;
+      color: var(--accent);
+      margin-top: 5px;
       font-weight: 600;
     }
-    #info {
-      font-size: 14px;
-      font-variant-numeric: tabular-nums;
+    button {
+      display: block;
+      cursor: pointer;
+      color: #fff;
+      border: 0;
+      background: #087762;
+      font: inherit;
+      font-weight: 600;
+      min-height: 50px;
+      border-radius: 13px;
+      padding: 13px 12px;
+      margin: 25px 0 0;
+      width: 100%;
     }
-    #hint {
+    button:disabled {
+      opacity: 0.75;
+    }
+    #again,
+    #probe {
+      color: var(--accent);
+      background: transparent;
+      margin: 10px auto 0;
       font-size: 14px;
-      color: #496461;
+      width: fit-content;
+      min-height: 44px;
+    }
+    #result,
+    #timing,
+    #resume-info {
+      white-space: pre-line;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+      color: var(--sub);
+      margin: 12px auto 0;
+    }
+    #result,
+    #times {
+      overflow-wrap: anywhere;
+      background: var(--paper);
+      border-radius: 14px;
+      text-align: left;
+      padding: 16px 20px;
+      line-height: 1.9;
+    }
+    #result {
+      border: 1px solid var(--line);
+    }
+    summary {
+      cursor: pointer;
+      text-align: center;
+      padding: 8px;
+      color: var(--accent);
     }
   </style>
   <main>
-    <small>KETTU DROP　 /　局域网直传</small>
-    <h1>发送到 Mac</h1>
-    <p id="name">自动分块续传 · 最大 8 GiB</p>
-    <progress value="0" max="100"></progress>
-    <p id="info" role="status">正在连接 Mac…</p>
-    <div id="speed"></div>
-    <input type="file" hidden /><button disabled>选择文件并发送</button>
-    <p id="hint">
-      传输时请保持页面在前台。短暂断网会自动重试，重新打开页面后选择同一文件即可继续。
-    </p>
+    <header>
+      <svg aria-hidden="true" viewBox="0 0 40 40" width="30" height="30">
+        <rect width="40" height="40" rx="12" fill="#087762" />
+        <path
+          stroke="white"
+          fill="none"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+          stroke-width="2.5"
+          d="M13 28V10l-5 5m5-5 5 5m9-3v18l5-5m-5 5-5-5"
+        />
+      </svg>
+      Kettu Drop
+      <span id="state">连接中</span>
+    </header>
+    <section>
+      <svg
+        id="devices"
+        aria-hidden="true"
+        viewBox="0 0 180 90"
+        fill="none"
+        stroke="currentColor"
+        stroke-linejoin="round"
+        stroke-linecap="round"
+        stroke-width="2"
+      >
+        <circle cx="90" cy="45" r="44" fill="var(--soft)" stroke="none" />
+        <rect x="16" y="20" width="30" height="50" rx="6" fill="var(--paper)" />
+        <path d="M28 25h6m-5 40h4" />
+        <rect x="108" y="27" width="52" height="35" rx="4" fill="var(--paper)" />
+        <path d="M102 62h64q-1 6-7 6h-50q-6 0-7-6Z" fill="var(--paper)" />
+        <path d="M58 45h7m7 0h22m-7-7 7 7-7 7" stroke-width="2.5" />
+      </svg>
+      <svg
+        id="success"
+        hidden
+        aria-hidden="true"
+        viewBox="0 0 32 32"
+        width="74"
+        height="74"
+        fill="none"
+      >
+        <path
+          d="M5 16l7 7L27 8"
+          stroke="currentColor"
+          stroke-width="3"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <h1>发送至 Mac</h1>
+      <p id="name">照片、视频、ZIP 等 · 可多选</p>
+      <progress hidden value="0" max="100" aria-label="发送进度"></progress>
+      <p id="info" role="status"></p>
+      <div id="speed"></div>
+      <input type="file" multiple hidden /><button disabled>选择文件并发送</button>
+      <button id="again" hidden>仍然发送</button>
+      <p id="hint">传输期间请保持页面在前台</p>
+      <div id="resume-info"></div>
+    </section>
+    <button id="probe" hidden>测速 · 约 10 MiB</button>
+    <div id="result" role="status"></div>
+    <details id="timing" hidden>
+      <summary>分块耗时</summary>
+      <div id="times"></div>
+    </details>
   </main>
+  <script>
+    /* hash bundle */
+  </script>
   <script>
     const $ = (q) => document.querySelector(q),
       btn = $('button'),
+      again = $('#again'),
       input = $('input'),
       bar = $('progress'),
       info = $('#info'),
       title = $('#name'),
-      hint = $('#hint')
-    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-    // IEEE CRC32, slicing-by-8. Each table advances by one more byte.
-    const table = new Uint32Array(8 * 256)
+      hint = $('#hint'),
+      probe = $('#probe')
+    function backoff(ms, signal) {
+      return new Promise((resolve) => {
+        const timer = setTimeout(wake, ms)
+        function wake() {
+          clearTimeout(timer)
+          window.removeEventListener('online', wake)
+          signal?.removeEventListener('abort', wake)
+          resolve()
+        }
+        window.addEventListener('online', wake)
+        signal?.addEventListener('abort', wake)
+      })
+    }
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) =>
+      x.toString(16).padStart(2, '0'),
+    ).join('')
+    let revision = 0,
+      job,
+      receiptTimer
+    // IEEE CRC32, slicing-by-16. Each table advances by one more byte.
+    const table = new Uint32Array(16 * 256)
     for (let i = 0; i < 256; i++) {
       let v = i
       for (let b = 0; b < 8; b++) v = (v >>> 1) ^ (v & 1 ? 0xedb88320 : 0)
@@ -99,28 +327,48 @@
       table[i] = table[v & 255] ^ (v >>> 8)
     }
     function updateCRC(c, buf) {
+      const data = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
       let i = 0
-      for (; i + 8 <= buf.length; i += 8) {
-        c ^= buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16) | (buf[i + 3] << 24)
+      for (; i + 16 <= buf.length; i += 16) {
+        c ^= data.getUint32(i, true)
+        const x = data.getUint32(i + 4, true)
+        const y = data.getUint32(i + 8, true)
+        const z = data.getUint32(i + 12, true)
         c =
-          table[1792 + (c & 255)] ^
-          table[1536 + ((c >>> 8) & 255)] ^
-          table[1280 + ((c >>> 16) & 255)] ^
-          table[1024 + (c >>> 24)] ^
-          table[768 + buf[i + 4]] ^
-          table[512 + buf[i + 5]] ^
-          table[256 + buf[i + 6]] ^
-          table[buf[i + 7]]
+          table[3840 + (c & 255)] ^
+          table[3584 + ((c >>> 8) & 255)] ^
+          table[3328 + ((c >>> 16) & 255)] ^
+          table[3072 + (c >>> 24)] ^
+          table[2816 + (x & 255)] ^
+          table[2560 + ((x >>> 8) & 255)] ^
+          table[2304 + ((x >>> 16) & 255)] ^
+          table[2048 + (x >>> 24)] ^
+          table[1792 + (y & 255)] ^
+          table[1536 + ((y >>> 8) & 255)] ^
+          table[1280 + ((y >>> 16) & 255)] ^
+          table[1024 + (y >>> 24)] ^
+          table[768 + (z & 255)] ^
+          table[512 + ((z >>> 8) & 255)] ^
+          table[256 + ((z >>> 16) & 255)] ^
+          table[z >>> 24]
       }
       for (; i < buf.length; i++) c = table[(c ^ buf[i]) & 255] ^ (c >>> 8)
       return c
     }
+    async function* windows(blob) {
+      // Read one bounded window ahead while checksumming the previous window.
+      const windowSize = 8 * MiB
+      const read = (pos) => blob.slice(pos, pos + windowSize).arrayBuffer()
+      let next = blob.size ? read(0) : null
+      for (let pos = windowSize; next; pos += windowSize) {
+        const buf = await next
+        next = pos < blob.size ? read(pos) : null
+        yield new Uint8Array(buf)
+      }
+    }
     async function crc(blob) {
       let c = -1
-      for (let pos = 0; pos < blob.size; pos += 4194304) {
-        const buf = new Uint8Array(await blob.slice(pos, pos + 4194304).arrayBuffer())
-        c = updateCRC(c, buf)
-      }
+      for await (const buf of windows(blob)) c = updateCRC(c, buf)
       return (c ^ -1) >>> 0
     }
     const MiB = 1024 * 1024
@@ -134,75 +382,125 @@
 
     function prepare(source, start, length) {
       const body = source.slice(start, start + length)
+      const began = performance.now()
       // A read error can happen before the previous request finishes.
       return crc(body).then(
-        (sum) => ({ body, sum }),
+        (sum) => ({ body, sum, prepareMs: performance.now() - began }),
         (error) => ({ error }),
       )
     }
 
-    async function upload(source, status, headers, stats) {
-      let start = 0
-      let index = 0
-      for (const length of status.lengths) {
-        info.textContent = '核对已传部分 ' + (index + 1) + ' / ' + status.lengths.length
-        if ((await crc(source.slice(start, start + length))) !== status.checks[index])
-          throw Error('文件内容不匹配，请选择原文件')
-        start += length
-        index++
-      }
-      if (start !== status.offset || index !== status.checks.length)
+    async function upload(source, status, headers, stats, signal) {
+      const { offset, lengths = [], checks = [] } = status
+      if (
+        offset > source.size ||
+        lengths.length !== checks.length ||
+        lengths.reduce((a, b) => a + b, 0) !== offset ||
+        lengths.some((n) => !Number.isSafeInteger(n) || n <= 0)
+      )
         throw Error('进度不一致，请刷新')
+      let index = 0,
+        consumed = 0,
+        c = -1
+      // Read across short block boundaries on resume without skipping any checks.
+      for await (const buf of windows(source.slice(0, offset))) {
+        signal?.throwIfAborted()
+        let i = 0
+        while (i < buf.length) {
+          info.textContent = '核对已传部分 ' + (index + 1) + ' / ' + lengths.length
+          const n = Math.min(buf.length - i, lengths[index] - consumed)
+          c = updateCRC(c, buf.subarray(i, i + n))
+          consumed += n
+          i += n
+          if (consumed === lengths[index]) {
+            if ((c ^ -1) >>> 0 !== checks[index]) throw Error('文件内容不匹配，请选择原文件')
+            index++
+            consumed = 0
+            c = -1
+          }
+        }
+      }
+      if (index !== lengths.length) throw Error('进度不一致，请刷新')
+      let start = offset
       stats.start()
       let target = status.chunk
       let rate = 0
+      let testPair = true,
+        paired = false,
+        baseline = 0
       let pending = start < source.size ? prepare(source, start, target) : null
       while (pending) {
         info.textContent = '准备分块 ' + (index + 1)
         const item = await pending
+        signal?.throwIfAborted()
         if (item.error) throw item.error
-        const { body, sum } = item
-        const end = start + body.size
+        const length = item.body.size
+        const pair = paired && length === 4 * MiB && start + 2 * length <= source.size
+        const end = start + (pair ? 2 : 1) * length
         const began = performance.now()
         const retryCount = stats.retries
-        const sending = request(
-          'chunk',
-          {
-            ...headers,
-            'X-Index': String(index),
-            'X-Offset': String(start),
-            'X-CRC': String(sum),
-          },
-          body,
-          (loaded) => {
-            const sent = Math.min(start + loaded, end)
-            bar.value = (100 * sent) / source.size
-            info.textContent =
-              (loaded >= body.size ? '等待确认' : '发送中') +
-              ' · ' +
-              mb(sent) +
-              ' / ' +
-              mb(source.size)
-            stats.sample(sent)
-          },
-          stats,
-        )
-        // Only one request in flight. Read at most one block ahead.
+        const loaded = [0, 0]
+        async function sendPart(part, lane, previous) {
+          if (part.error) throw part.error
+          signal?.throwIfAborted()
+          const sentAt = performance.now()
+          const ack = await request(
+            'chunk',
+            {
+              ...headers,
+              'X-Index': String(index + lane),
+              'X-Offset': String(start + lane * length),
+              'X-CRC': String(part.sum),
+              'X-Length': String(length),
+              ...(lane ? { 'X-Ahead': '1' } : {}),
+            },
+            part.body,
+            (n) => {
+              loaded[lane] = n
+              const sent = Math.min(start + loaded[0] + loaded[1], end)
+              bar.value = (100 * sent) / source.size
+              info.textContent =
+                (sent >= end ? '等待确认' : '发送中') + ' · ' + mb(sent) + ' / ' + mb(source.size)
+              stats.sample(sent)
+            },
+            stats,
+            signal,
+            previous,
+          )
+          if (ack.next !== index + lane + 1) throw Error('确认位置有误，请刷新续传')
+          stats.prepareMs = (stats.prepareMs || 0) + part.prepareMs
+          stats.confirmMs = (stats.confirmMs || 0) + performance.now() - sentAt
+        }
+        const first = sendPart(item, 0)
+        const second =
+          pair && prepare(source, start + length, length).then((part) => sendPart(part, 1, first))
         pending = end < source.size ? prepare(source, end, target) : null
-        const ack = await sending
-        if (ack.next !== index + 1) throw Error('确认位置有误，请刷新续传')
-        const elapsed = Math.max(1, performance.now() - began)
-        const sample = (body.size * 1000) / elapsed
+        if (second) {
+          const results = await Promise.allSettled([first, second])
+          for (const result of results) if (result.status === 'rejected') throw result.reason
+          stats.pairs = (stats.pairs || 0) + 1
+        } else await first
+        const sample = ((end - start) * 1000) / Math.max(1, performance.now() - began)
         if (stats.retries !== retryCount) {
+          testPair = paired = false
           rate = 0
           target = 4 * MiB
           if (pending) pending = prepare(source, end, target)
         } else {
           rate = rate ? 0.65 * rate + 0.35 * sample : sample
-          target = chooseChunk(rate)
+          // Compare real file bytes, with no separate speed test or extra traffic.
+          if (!pair && testPair && rate < 8 * MiB && source.size - end >= 16 * MiB) {
+            baseline = rate
+            paired = true
+          }
+          if (pair) {
+            paired = sample >= baseline * (testPair ? 1.15 : 1)
+            testPair = false
+          }
+          target = paired ? 4 * MiB : Math.min(target * 2, chooseChunk(rate))
         }
         start = end
-        index++
+        index += pair ? 2 : 1
         display(start, source.size)
         stats.sample(start)
       }
@@ -228,12 +526,12 @@
           rate = 0
           previous = high
           time = performance.now()
-          label.textContent = '等待网络恢复'
+          label.textContent = '正在恢复连接'
         },
         sample(bytes) {
           const now = performance.now()
           if (bytes < high) {
-            label.textContent = '正在重传当前分块'
+            label.textContent = '正在续传当前分块'
             return
           }
           high = bytes
@@ -258,13 +556,20 @@
     function duration(sec) {
       return sec < 60 ? sec + ' 秒' : Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒'
     }
-    const mb = (n) => (n / 1048576).toFixed(1) + ' MiB'
+    const mb = (n) =>
+      n >= 1024 * MiB
+        ? (n / 1024 / MiB).toFixed(2) + ' GiB'
+        : n >= MiB / 10
+          ? (n / MiB).toFixed(1) + ' MiB'
+          : n >= 1024
+            ? (n / 1024).toFixed(1) + ' KiB'
+            : n + ' B'
     function display(n, total) {
       bar.value = (100 * n) / total
       info.textContent =
         'Mac 已接收 ' + mb(n) + ' / ' + mb(total) + ' · ' + Math.floor(bar.value) + '%'
     }
-    function sendChunk(headers, body, progress) {
+    function sendChunk(headers, body, progress, signal) {
       return new Promise((resolve, reject) => {
         const x = new XMLHttpRequest()
         x.open('POST', location.pathname)
@@ -273,7 +578,7 @@
         let timer
         function reset() {
           clearTimeout(timer)
-          timer = setTimeout(() => x.abort(), 120000)
+          timer = setTimeout(() => x.abort(), 15000)
         }
         x.upload.onprogress = (e) => {
           reset()
@@ -295,110 +600,378 @@
               reject(Error('中断'))
             }
         reset()
+        signal?.addEventListener('abort', abort, { once: true })
+        function abort() {
+          x.abort()
+        }
+        x.onloadend = () => signal?.removeEventListener('abort', abort)
         x.send(body)
       })
     }
-    async function request(step, headers = {}, body = null, progress = null, stats = null) {
+    async function request(
+      step,
+      headers = {},
+      body = null,
+      progress = null,
+      stats = null,
+      signal,
+      previous,
+    ) {
+      headers = { 'X-Upload': id, 'X-Revision': String(revision), ...headers }
       for (let attempt = 0; ; attempt++) {
-        const ctrl = new AbortController(),
-          timer = setTimeout(() => ctrl.abort(), 60000)
+        signal?.throwIfAborted()
+        const ctrl = new AbortController()
+        const abort = () => ctrl.abort()
+        const timer = setTimeout(abort, body ? 6000 : 60000)
+        signal?.addEventListener('abort', abort)
+        const post = (op) =>
+          fetch(location.pathname, {
+            method: 'POST',
+            headers: { 'X-Step': op, ...headers },
+            signal: ctrl.signal,
+            cache: 'no-store',
+          })
         try {
-          const res = body
-            ? await sendChunk(headers, body, progress)
-            : await fetch(location.pathname, {
-                method: 'POST',
-                headers: { 'X-Step': step, ...headers },
-                body,
-                signal: ctrl.signal,
-                cache: 'no-store',
-              })
+          let res,
+            skip = 0
+          if (!body) res = await post(step)
+          else if (attempt) {
+            info.textContent = '核对 Mac 接收进度'
+            res = await post('recover')
+            if (res.ok) {
+              const state = await res.json()
+              if (state.next !== undefined) return state
+              skip = state.skip
+              if (!Number.isSafeInteger(skip) || skip < 0 || skip >= Number(headers['X-Length']))
+                throw Object.assign(Error('续传位置有误，请刷新'), { stop: true })
+            }
+          }
+          if (body && (!res || res.ok)) {
+            clearTimeout(timer)
+            signal?.throwIfAborted()
+            res = skip
+              ? await sendChunk(
+                  { ...headers, 'X-Skip': String(skip) },
+                  body.slice(skip),
+                  (n) => progress(skip + n),
+                  signal,
+                )
+              : await sendChunk(headers, body, progress, signal)
+          }
+          signal?.throwIfAborted()
+          if ([404, 410].includes(res.status))
+            throw Object.assign(Error('链接已失效，请重新扫码'), { stop: true })
           const json = await res.json()
           if (res.ok) return json
           if (![408, 422, 500, 502, 503, 504].includes(res.status))
             throw Object.assign(new Error(json), { stop: true })
         } catch (e) {
+          signal?.throwIfAborted()
           if (e.stop) throw e
         } finally {
+          signal?.removeEventListener('abort', abort)
           clearTimeout(timer)
         }
+        if (previous) {
+          // The predecessor can still be recovering. Never retry out of order.
+          await previous
+          delete headers['X-Ahead']
+          previous = null
+        }
         if (stats) stats.retry()
-        if (attempt >= 18) throw Error('暂时连不上 Mac，请恢复网络后点击重试')
-        const sec = Math.min(10, 2 ** attempt)
-        info.textContent = '连接中断，' + sec + ' 秒后自动重试 · 已确认的分块会保留'
-        await wait(sec * 1000)
+        if (attempt >= 42) throw Error('暂时连不上 Mac，请恢复网络后点击重试')
+        const sec = Math.min(4, 2 ** attempt)
+        info.textContent = sec + ' 秒后重试 · 已确认进度保留'
+        await backoff(sec * 1000, signal)
+        signal?.throwIfAborted()
       }
     }
-    let file = null
-    function complete(st) {
-      title.textContent = st.done
-      bar.value = 100
-      info.textContent = '已保存到 Mac 的「下载 / Kettu Drop」'
-      btn.textContent = '传输完成'
-      btn.disabled = true
-      hint.textContent = st.note || '已核对每一块的校验值，可以关闭页面。'
+    function action(el, label, fn) {
+      el.hidden = false
+      el.disabled = false
+      el.textContent = label
+      el.onclick = fn
     }
-    async function run() {
-      btn.disabled = true
-      btn.textContent = '正在连接…'
+    let replace = false
+    function choose(change = false, single = false) {
+      input.multiple = !single
+      replace = change
+      input.click()
+    }
+    function ready(s) {
+      revision = s.revision
+      $('#state').textContent = '已连接'
+      $('#state').classList.add('connected')
+      $('#timing').hidden = again.hidden = bar.hidden = probe.hidden = true
+      info.textContent = $('#speed').textContent = ''
+      $('#success').setAttribute('hidden', '')
+      $('#devices').removeAttribute('hidden')
+      title.classList.toggle('file', !!s.name)
+      hint.textContent = '传输期间请保持页面在前台'
+      if (s.download) {
+        $('h1').textContent = '从 Mac 下载'
+        $('#devices').classList.add('download')
+        title.textContent = s.name
+        info.textContent = mb(s.size)
+        action(btn, '下载到手机', () => location.assign(location.pathname + '/file'))
+        hint.textContent = '仅共享所选文件'
+        return
+      }
+      if (s.done) return complete(s)
+      if (s.name) {
+        $('h1').textContent = '继续发送'
+        title.textContent = s.name
+        bar.hidden = false
+        display(s.offset, s.size)
+        action(btn, '选择原文件继续', () => choose(false, true))
+        action(again, '改发其他文件', () => choose(true))
+        return
+      }
+      $('h1').textContent = '发送至 Mac'
+      title.textContent = '照片、视频、ZIP 等 · 可多选'
+      probe.hidden = false
+      action(btn, '选择文件并发送', () => choose())
+      showSpeed(s.speed)
+    }
+    function complete(s, b) {
+      clearTimeout(receiptTimer)
+      const multi = b?.files.length > 1
+      $('#devices').setAttribute('hidden', '')
+      $('#success').removeAttribute('hidden')
+      $('h1').textContent = multi ? '发送完成' : s.duplicate ? '文件已存在' : '已送达'
+      title.textContent = multi
+        ? [
+            '已送达 ' + b.saved + ' 个',
+            b.skip && '重复 ' + b.skip + ' 个',
+            b.invalid && '未发送 ' + b.invalid + ' 个',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : s.done || s.duplicate
+      info.textContent = multi
+        ? mb(b.bytes) + ' · 已保存到 Mac'
+        : s.duplicate
+          ? '已跳过重复文件'
+          : mb(s.size) + ' · 已保存到 Mac'
+      hint.textContent = multi && b.warning ? '请查看发送明细' : s.note || '分块校验通过'
+      probe.hidden = bar.hidden = again.hidden = btn.hidden = true
+      const detail = multi ? b.rows.join('\n') : s.done && s.timing
+      $('#timing').open = false
+      $('#timing').hidden = !detail
+      $('#timing summary').textContent = multi ? '发送明细' : '分块耗时'
+      $('#times').textContent = detail || ''
+      if (s.mine || s.duplicate || multi) {
+        action(btn, '继续发送', () => choose())
+        receiptTimer = setTimeout(
+          () => {
+            btn.hidden = true
+            again.hidden = true
+            hint.textContent = '链接已过期，请重新扫码'
+          },
+          Math.max(0, s.until * 1000 - Date.now()),
+        )
+      }
+    }
+    async function duplicate(file, h, signal) {
+      const ask = (headers) => request('duplicate', headers, null, null, null, signal)
+      if (!(await ask(h)).candidate) return
+      const hash = dropHash.create()
+      for (let i = 0; i < file.size; i += 4 * MiB) {
+        signal.throwIfAborted()
+        info.textContent = '核对内容 · ' + Math.floor((100 * i) / file.size) + '%'
+        hash.update(new Uint8Array(await file.slice(i, i + 4 * MiB).arrayBuffer()))
+      }
+      const digest = Array.from(hash.digest(), (x) => x.toString(16).padStart(2, '0')).join('')
+      return ask({ ...h, 'X-Digest': digest })
+    }
+    async function cancel(b) {
+      job?.abort()
+      again.disabled = true
       try {
-        const s = await request('status')
-        if (s.download) {
-          document.querySelector('h1').textContent = '从 Mac 下载'
-          title.textContent = s.name
-          info.textContent = mb(s.size)
-          bar.hidden = true
-          bar.style.display = 'none'
-          btn.textContent = '下载到手机'
-          btn.disabled = false
-          btn.onclick = () => location.assign(location.pathname + '/file')
-          hint.textContent = '链接仅可下载这个文件。请在受信任的局域网中使用。'
-          return
-        }
-        if (s.done) return complete(s)
-        const offset = s.offset
-        if (s.name) {
-          title.textContent = s.name
-          display(offset, s.size)
-          hint.textContent =
-            '请保持页面在前台。断网后会自动重试，重新打开时请选原文件。进度保留至 ' +
-            new Date(s.until * 1000).toLocaleString('zh-CN', { hour12: false })
-        } else
-          info.textContent =
-            '已连接 · 请于 ' +
-            new Date(s.until * 1000).toLocaleTimeString('zh-CN', { hour12: false }) +
-            ' 前开始上传'
-        if (!file) {
-          btn.disabled = false
-          btn.textContent = s.name ? '选择原文件继续' : '选择文件并发送'
-          return
-        }
-        if (!file.size || file.size > 8589934592) throw Error('请选择 8 GiB 以内的非空文件')
-        if (s.name && (s.name !== file.name || s.size !== file.size))
-          throw Error('名称或大小不同，请重新选择原文件')
-        title.textContent = file.name
-        const h = { 'X-Name': encodeURIComponent(file.name), 'X-Size': String(file.size) }
-        btn.textContent = '正在发送…'
-        const stats = meter(file.size, offset)
-        const count = await upload(file, s, h, stats)
-        stats.finish()
-        info.textContent = '正在确认保存…'
-        complete(await request('finish', { ...h, 'X-Index': String(count) }))
+        const s = await request('cancel')
+        ready({ ...s, mine: true })
+        if (!s.done) hint.textContent = b.saved ? '已停止发送，已送达的文件已保留' : '已取消发送'
       } catch (e) {
-        $('#speed').textContent = ''
+        failed(e)
+      }
+    }
+    async function send(b) {
+      clearTimeout(receiptTimer)
+      const signal = (job = new AbortController()).signal
+      const multi = b.files.length > 1
+      btn.hidden = bar.hidden = probe.hidden = $('#timing').hidden = true
+      $('#success').setAttribute('hidden', '')
+      $('#devices').removeAttribute('hidden')
+      $('#result').textContent = $('#speed').textContent = ''
+      hint.textContent = '传输期间请保持页面在前台'
+      action(again, multi ? '取消剩余发送' : '取消发送', () => cancel(b))
+      const control = (step) => request(step, {}, null, null, null, signal)
+      try {
+        while (b.rows.length < b.files.length) {
+          const file = b.files[b.rows.length]
+          const pos = multi ? ' · ' + (b.rows.length + 1) + ' / ' + b.files.length : ''
+          $('h1').textContent = '正在发送' + pos
+          title.classList.add('file')
+          title.textContent = file.name
+          bar.hidden = true
+          info.textContent = $('#speed').textContent = ''
+          if (
+            !file.size ||
+            !Number.isSafeInteger(file.size) ||
+            /^[.]|[\\/:\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(file.name) ||
+            new TextEncoder().encode(file.name).length >= 236
+          ) {
+            if (!multi) throw Error('请选择名称有效的非空文件')
+            b.invalid++
+            b.rows.push('未发送 · ' + file.name)
+            continue
+          }
+          let s = await control('status')
+          if (b.revision !== undefined && b.revision !== s.revision)
+            throw Error('任务已变化，请刷新页面')
+          revision = s.revision
+          if (b.replace && !s.done) {
+            s = await control('cancel')
+            b.replace = false
+            revision = s.revision
+          }
+          if (s.done && b.revision === undefined) {
+            if (!s.mine) throw Error('该收件码已使用，请重新扫码')
+            s = await control('next')
+            revision = s.revision
+          }
+          if (s.name && (s.name !== file.name || s.size !== file.size))
+            throw Error('名称或大小不同，请选择原文件')
+          b.revision = revision
+          const h = { 'X-Name': encodeURIComponent(file.name), 'X-Size': String(file.size) }
+          if (!s.name && !b.force) {
+            const match = await duplicate(file, h, signal)
+            if (match?.duplicate) {
+              b.skip++
+              b.rows.push('重复 · ' + match.duplicate)
+              b.revision = undefined
+              if (!multi) {
+                complete({ ...s, ...match })
+                action(again, '仍然发送', () => {
+                  b.rows = []
+                  b.force = true
+                  send(b)
+                })
+                return
+              }
+              continue
+            }
+          }
+          if (!s.done) {
+            const stats = meter(file.size, s.offset)
+            bar.hidden = false
+            display(s.offset, file.size)
+            const count = await upload(file, s, h, stats, signal)
+            signal.throwIfAborted()
+            stats.finish()
+            info.textContent = '正在确认保存…'
+            s = await request(
+              'finish',
+              {
+                ...h,
+                'X-Index': String(count),
+                'X-Measured': String(count - (s.lengths?.length || 0)),
+                'X-Retries': String(stats.retries),
+                'X-Pairs': String(stats.pairs || 0),
+                'X-Prepare-Us': String(Math.round((stats.prepareMs || 0) * 1000)),
+                'X-Confirm-Us': String(Math.round((stats.confirmMs || 0) * 1000)),
+              },
+              null,
+              null,
+              null,
+              signal,
+            )
+          }
+          b.rows.push(
+            '已送达 · ' +
+              s.done +
+              (s.note ? ' · ' + s.note : '') +
+              (multi && s.timing ? '\n' + s.timing + '\n' : ''),
+          )
+          b.warning ||= !!s.note
+          b.bytes += file.size
+          b.saved++
+          b.revision = undefined
+        }
+        const s = await control('status')
+        if (b.invalid === b.files.length) {
+          ready(s)
+          info.textContent = '没有可发送的文件'
+          return
+        }
+        complete(s, b)
+      } catch (e) {
+        if (signal.aborted) return
+        $('h1').textContent = multi ? '发送暂停' : '发送未完成'
         info.textContent = e.message
-        btn.disabled = false
-        btn.textContent = '重新选择文件并重试'
-        file = null
+        action(btn, multi ? '重试当前文件' : '选择原文件重试', () =>
+          multi ? send(b) : choose(false, true),
+        )
+        action(again, multi ? '取消剩余发送' : '改发其他文件', () =>
+          multi ? cancel(b) : choose(true),
+        )
       }
     }
-    btn.onclick = () => input.click()
+    function showSpeed(s) {
+      $('#result').textContent = s
+        ? [
+            ['网络接收', s.net],
+            ['手机校验', s.phone],
+            ['Mac 校验', s.mac],
+            ['磁盘写入', s.disk],
+          ]
+            .map(([k, v]) => k + '　' + mb(v) + '/s')
+            .join('\n')
+        : ''
+    }
+    probe.onclick = async () => {
+      btn.disabled = probe.disabled = true
+      const sample = new Uint8Array(MiB)
+      for (let i = 0; i < MiB; i += 65536) crypto.getRandomValues(sample.subarray(i, i + 65536))
+      const post = async (step, h = {}) => {
+        const r = await fetch(location.pathname, {
+          method: 'POST',
+          headers: { 'X-Step': step, 'X-Upload': id, 'X-Revision': String(revision), ...h },
+          body: sample,
+        })
+        if (!r.ok) throw Error(r.status === 507 ? await r.json() : '测速未完成，请重试')
+        return r.json()
+      }
+      try {
+        $('#result').textContent = '正在测速…'
+        await post('probe')
+        let t = performance.now()
+        for (let i = 0; i < 8; i++) await post('probe')
+        const rate = () => String(Math.round((8000 * MiB) / Math.max(0.1, performance.now() - t)))
+        const net = rate()
+        t = performance.now()
+        for (let i = 0; i < 8; i++) dropHash(sample)
+        showSpeed(await post('disk', { 'X-Rate': net, 'X-Phone-Rate': rate() }))
+      } catch (e) {
+        $('#result').textContent = e.message
+      } finally {
+        btn.disabled = probe.disabled = false
+      }
+    }
+    function failed(e) {
+      $('#state').textContent = '未连接'
+      info.textContent = e.message
+      again.hidden = true
+      action(btn, '重新连接', connect)
+    }
+    function connect() {
+      request('status').then(ready, failed)
+    }
     input.onchange = () => {
-      if (input.files.length) {
-        file = input.files[0]
-        input.value = ''
-        run()
-      }
+      const files = Array.from(input.files)
+      input.value = ''
+      if (files.length) send({ files, replace, rows: [], bytes: 0, saved: 0, skip: 0, invalid: 0 })
     }
-    run()
+    connect()
   </script>
 </html>

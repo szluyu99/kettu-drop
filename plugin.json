@@ -1,21 +1,25 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
-  "name": "kettu-drop",
-  "displayName": "Kettu Drop",
-  "version": "0.3.0",
-  "description": "扫码在手机与 Mac 间传文件，支持断点续传。",
+  "name": "kettu-drop-app",
+  "displayName": "Kettu Drop · App",
+  "version": "0.4.5",
+  "description": "Scan to share files over a LAN with an Apple silicon Mac.",
   "extensions": {
     "sh.kettu": {
       "format": 1,
       "api": 1,
-      "title": "Kettu Drop",
+      "title": "Kettu Drop · App",
       "script": "./sh.kettu/main.js",
-      "permissions": ["process.run", "system.notify"],
+      "permissions": [
+        "native",
+        "system.notify",
+        "system.clipboard"
+      ],
       "views": [
         {
           "id": "drop",
           "kind": "custom",
-          "title": "Kettu Drop",
+          "title": "Kettu Drop · App",
           "entry": "./sh.kettu/ui/index.html",
           "fallback": "recent",
           "pane": true
@@ -33,7 +37,7 @@
         {
           "slot": "sidebar.page",
           "id": "drop",
-          "title": "Kettu Drop",
+          "title": "Kettu Drop · App",
           "view": "drop",
           "icon": "folder"
         }
@@ -42,12 +46,30 @@
         {
           "id": "open",
           "title": {
-            "zh-CN": "打开 Kettu Drop 扫码传文件",
-            "en": "Open Kettu Drop"
+            "zh-CN": "打开 Kettu Drop · App",
+            "en": "Open Kettu Drop · App"
           },
           "icon": "folder"
+        },
+        {
+          "id": "stop",
+          "title": {
+            "zh-CN": "关闭 Kettu Drop · App 收发服务",
+            "en": "Stop Kettu Drop · App transfers"
+          }
         }
-      ]
+      ],
+      "native": {
+        "start": "demand",
+        "source": "https://github.com/szluyu99/kettu-drop",
+        "programs": [
+          {
+            "platform": "darwin",
+            "arch": "arm64",
+            "path": "./build/KettuDrop.app"
+          }
+        ]
+      }
     }
   }
 }

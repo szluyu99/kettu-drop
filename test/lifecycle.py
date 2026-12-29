@@ -11,7 +11,11 @@ try:
     if len(sys.argv)==2:
         p.stdin.write('{"action":"stop"}\n')
         p.stdin.flush()
-    assert p.wait(timeout=6)==0
+    assert select.select([p.stdout],[],[],6)[0]
+    assert json.loads(p.stdout.readline())['type']=='close'
+    p.stdin.close()
+    p.stdin=None
+    assert p.wait(timeout=3)==0
     with socket.socket() as sock:
         sock.settimeout(1)
         assert sock.connect_ex((addr.hostname,addr.port))!=0

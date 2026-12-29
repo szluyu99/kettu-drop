@@ -1,0 +1,51 @@
+name: Build Kettu Drop App
+on:
+  push:
+    branches: [app]
+    paths:
+      - 'plugin.json'
+      - 'helper/**'
+      - 'assets/drop.icns'
+      - 'build.sh'
+      - '.github/workflows/app.yml'
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: helper/go.sum
+      - name: Test helper
+        working-directory: helper
+        run: |
+          go mod verify
+          go vet ./...
+          go test -race -count=1 -ldflags=-linkmode=external ./...
+      - name: Build Apple silicon app
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(plutil -extract version raw -o - plugin.json)" = "$(plutil -extract CFBundleShortVersionString raw -o - helper/Info.plist)"
+          sh build.sh
+          ditto -c -k --keepParent --norsrc --noextattr build/KettuDrop.app build/KettuDrop-arm64.zip
+          shasum -a 256 build/KettuDrop-arm64.zip
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: build/KettuDrop-arm64.zip
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-arm64
+          path: build/KettuDrop-arm64.zip
+          if-no-files-found: error
+          compression-level: 0

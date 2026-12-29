@@ -1,206 +1,240 @@
 const bridge = /** @type {import('@kettuai/plugin-api').KettuPage} */ (
   /** @type {unknown} */ (kettu)
 )
-const $ = (x) => /** @type {any} */ (document.querySelector(x))
-const send = (action, name = undefined) => bridge.postMessage({ action, ...(name ? { name } : {}) })
-const size = (n) =>
-  n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : (n / 1048576).toFixed(1) + ' MiB'
-const text = (key, value) => ($(key).textContent = value)
-let active = false,
+const $ = (id) => /** @type {any} */ (document.getElementById(id))
+let current,
   confirming = false,
-  expires = 0,
-  doneState = false,
-  confirmTimer
+  reset,
+  lastHistory = '',
+  lastURL = ''
+const send = (action, name) =>
+  bridge.postMessage({
+    action,
+    ...(name ? { name } : {}),
+    ...(current?.url ? { url: current.url } : {}),
+  })
+const size = (n) =>
+  n >= 1073741824
+    ? (n / 1073741824).toFixed(2) + ' GiB'
+    : n < 1024
+      ? Math.round(n) + ' B'
+      : n < 104858
+        ? (n / 1024).toFixed(1) + ' KiB'
+        : (n / 1048576).toFixed(1) + ' MiB'
 const theme = (t) => document.documentElement.classList.toggle('dark', t.mode === 'dark')
 theme(bridge.theme)
 bridge.onTheme(theme)
-function cancelConfirm() {
-  clearTimeout(confirmTimer)
+$('link').onclick = (e) => e.target.select()
+let linkTimer,
+  renewing = false
+function linkLabels(copy, renew) {
+  clearTimeout(linkTimer)
+  $('link-title').textContent = copy || (current.mode === 'down' ? '复制下载链接' : '复制上传链接')
+  $('renew-title').textContent = renew || '刷新二维码'
+  if (copy || renew) linkTimer = setTimeout(() => linkLabels(), 1800)
+}
+function resetStop() {
+  clearTimeout(reset)
   confirming = false
-  text('#stop', '关闭服务')
-  $('#stop').classList.remove('confirm')
+  $('stop').classList.remove('confirm')
+  $('stop-label').textContent = '关闭服务'
 }
-function updateClock() {
-  if (!expires) return
-  const seconds = Math.max(0, Math.ceil(expires - Date.now() / 1000))
-  text(
-    '#expiry',
-    seconds === 0
-      ? '正在关闭…'
-      : doneState
-        ? '等待手机确认 · ' + seconds + ' 秒后自动退出'
-        : '剩余 ' +
-          Math.ceil(seconds / 60) +
-          ' 分钟 · ' +
-          new Date(expires * 1000).toLocaleTimeString('zh-CN', {
-            hour: '2-digit',
-            minute: '2-digit',
-          }) +
-          ' 自动退出',
-  )
-}
-let clockTimer
-for (const key of ['start', 'send', 'receive', 'stop', 'folder', 'clear']) {
-  $('#' + key).onclick = () => {
-    if (key === 'stop' && active && !confirming) {
-      confirming = true
-      text('#stop', '确认关闭并放弃未完成的文件？')
-      $('#stop').classList.add('confirm')
-      confirmTimer = setTimeout(cancelConfirm, 4500)
-      return
-    }
-    cancelConfirm()
-    if (key === 'stop' || key === 'start') {
-      $('#' + key).disabled = true
-      text('#service', key === 'stop' ? '正在关闭…' : '正在开启…')
-    }
-    if (key === 'send') text('#note', '请在 Mac 上选择要发送的文件…')
-    send(key === 'start' ? 'receive' : key)
-  }
-}
-$('input').onclick = () => $('input').select()
-let sampleTime = 0,
-  sampleBytes = 0,
-  rate = 0,
-  idleTimer
-function measure(bytes, total, reset = false) {
-  const now = performance.now()
-  $('progress').value = (100 * bytes) / total
-  if (reset || !sampleTime || bytes < sampleBytes) {
-    rate = 0
-    sampleBytes = bytes
-    sampleTime = now
-    text('#speed', '正在测速…')
-  } else if (now - sampleTime >= 450 && bytes > sampleBytes) {
-    const instant = ((bytes - sampleBytes) * 1000) / (now - sampleTime)
-    rate = rate ? 0.65 * rate + 0.35 * instant : instant
-    sampleTime = now
-    sampleBytes = bytes
-    const sec = Math.ceil((total - bytes) / rate)
-    const eta = sec < 60 ? sec + ' 秒' : Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒'
-    text('#speed', size(rate) + '/s · 预计剩余 ' + eta)
-  }
-  clearTimeout(idleTimer)
-  if (bytes === total) {
-    text('#speed', '正在确认保存…')
+$('stop').onclick = () => {
+  if (
+    (current.reading || (current.mode === 'up' && current.size && !current.saved)) &&
+    !confirming
+  ) {
+    confirming = true
+    $('stop').classList.add('confirm')
+    $('stop-label').textContent = '确认中断传输？'
+    reset = setTimeout(resetStop, 4000)
     return
   }
-  idleTimer = setTimeout(() => {
-    if (active) {
-      text('#speed', '等待手机继续发送…')
-      sampleTime = 0
-    }
-  }, 5000)
+  send('stop')
 }
-bridge.onMessage((payload) => {
-  if (payload && typeof payload === 'object' && 'progress' in payload) {
-    const p = /** @type {any} */ (payload.progress)
-    if (active) measure(p.sent, p.size)
-    return
+function renderMeter(m, active) {
+  const done = !!m.saved
+  const progress = document.querySelector('progress')
+  progress.hidden = !active
+  $('meter').hidden = !active
+  if (active) {
+    progress.value = (100 * m.offset) / m.size
+    $('percent').textContent = Math.floor(progress.value) + '%'
+    $('amount').textContent = size(m.offset) + ' / ' + size(m.size)
   }
-  const wasActive = active
-  const { state: s, items = [], text: err } = /** @type {any} */ (payload)
-  const live = !!s.url,
-    done = !!s.done,
-    share = !!s.download
-  active = live && !share && !done && !!s.name
-  expires = live ? s.until : 0
-  doneState = done
-  if (!active) cancelConfirm()
-  $('#light').classList.toggle('live', live)
-  text(
-    '#service',
-    !live
-      ? '服务已关闭'
-      : done
-        ? '服务已开启 · 收件完成'
-        : active
-          ? '服务已开启 · 正在接收'
-          : share
-            ? '服务已开启 · 正在分享'
-            : '服务已开启 · 等待扫码',
-  )
-  text('#expiry', live ? '' : '没有监听端口，开启后生成新二维码')
-  clearInterval(clockTimer)
-  if (live) {
-    updateClock()
-    clockTimer = setInterval(updateClock, done ? 1000 : 10000)
-  }
-  $('#stop').hidden = !live
-  $('#start').hidden = live
-  $('#stop').disabled = $('#start').disabled = false
-  text('#error', err || '')
-  $('img').hidden = !live || done
-  $('#empty').hidden = live && !done
-  if (live && !done) $('img').src = 'data:image/png;base64,' + s.qr
-  text('#empty', done ? '✓ 已收到' : '收发已关闭')
-  text('#tag', !live ? '按需开启' : done ? '已保存至收件夹' : '局域网直传')
-  text(
-    '#title',
-    !live
-      ? '开启后扫码收件'
-      : done
-        ? '文件已收好'
-        : share
-          ? '扫码下载到手机'
-          : active
-            ? '正在接收'
-            : '扫码发送到 Mac',
-  )
-  text(
-    '#detail',
-    !live
-      ? '点击上方「开启服务」收件，也可以直接选择文件发到手机。'
-      : s.name
-        ? (s.done || s.name) + ' · ' + size(s.size)
-        : '手机扫码后在浏览器里选择文件，无需安装应用。',
-  )
-  $('progress').hidden = !active
-  $('#speed').hidden = !active
-  if (active) measure(s.offset, s.size, !wasActive)
-  else {
-    clearTimeout(idleTimer)
-    sampleTime = 0
-  }
-  text(
-    '#note',
-    active
-      ? '已确认 ' + size(s.offset) + ' · 断线后选原文件继续'
-      : done
-        ? s.note || '分块校验通过'
-        : share
-          ? '仅分享这个文件，停止传输后链接失效。'
-          : '单文件最大 8 GiB · 自动分块续传',
-  )
-  $('#receive').hidden = !live || (!share && !done)
-  text('#receive', done ? '再收一份' : share ? '切换到收件' : '开启收件')
-  $('#send').hidden = active
-  $('#send').classList.toggle('primary', !$('#receive').hidden ? false : true)
+  const rate = m.start ? (m.offset * 1000) / Math.max(1, (m.ended || Date.now()) - m.start) : 0
+  $('speed').textContent = active
+    ? rate > 0
+      ? size(rate) +
+        '/s · ' +
+        (m.offset === m.size
+          ? '正在确认'
+          : '剩余约 ' + Math.ceil((m.size - m.offset) / rate) + ' 秒')
+      : '可继续传输'
+    : done && rate
+      ? '平均 ' + size(rate) + '/s'
+      : ''
+}
 
-  $('details').hidden = !live || done
-  $('input').value = s.url || ''
-  text('summary', share ? '查看下载链接' : '查看上传链接')
-  const history = $('#history')
-  history.replaceChildren()
-  $('#clear').hidden = items.length === 0
-  if (!items.length) history.textContent = '还没有收件。收到文件后，可从这里在 Finder 中定位。'
-  for (const item of items) {
-    const row = document.createElement('div'),
-      info = document.createElement('div'),
-      name = document.createElement('b'),
-      meta = document.createElement('div'),
-      button = document.createElement('button')
-    row.className = 'row'
-    meta.className = 'meta'
-    name.textContent = item.name
-    meta.textContent = [size(item.size), new Date(item.time).toLocaleString('zh-CN'), item.note]
-      .filter(Boolean)
-      .join(' · ')
-    button.textContent = '在 Finder 显示'
-    button.onclick = () => send('reveal', item.name)
-    info.append(name, meta)
-    row.append(info, button)
-    history.append(row)
+$('down').onclick = () => send('send')
+$('change').onclick = () => send('destination')
+$('refresh').onclick = () => send(current.url ? 'refresh' : 'receive')
+$('ip').onchange = () =>
+  bridge.postMessage({ action: 'select', url: current.url, ip: $('ip').value })
+$('start').onclick = $('up').onclick = () => send('receive')
+$('copy-link').onclick = () => send('copyLink')
+$('renew').onclick = () => {
+  renewing = $('renew').disabled = true
+  send('renew')
+}
+$('locate').onclick = () => send('reveal', current.saved)
+$('browse').onclick = () => send('folder')
+$('clear').onclick = () => send('clear')
+function render({ state: s, items = [], text = '' }) {
+  const on = !!s.url,
+    down = !!s.download,
+    done = !!s.done
+  const offline = on && s.offline && !done
+  const active = on && (down ? s.reading : !done && s.size > 0)
+  const m = (current = {
+    ...s,
+    ended: s.done ? (s.until - 600) * 1000 : 0,
+    mode: down ? 'down' : 'up',
+    saved: s.done,
+  })
+  if (!active) resetStop()
+  $('hero').hidden = false
+  $('error').hidden = !text
+  $('error').textContent = text
+  $('light').classList.toggle('live', on && !offline)
+  $('status').textContent = !on
+    ? '已关闭'
+    : offline
+      ? '等待局域网'
+      : active
+        ? down
+          ? '正在发送'
+          : '正在接收'
+        : done
+          ? '已保存到收件目录'
+          : down
+            ? '等待手机下载'
+            : '等待扫码'
+  $('expiry').textContent = !on
+    ? ''
+    : active && !down
+      ? '闲置 2 小时后关闭'
+      : new Date(s.until * 1000).toLocaleTimeString('zh-CN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }) + (down ? ' 链接到期' : ' 自动关闭')
+  $('stop').hidden = !on
+  $('start').hidden = on
+  $('change').disabled = !!active
+  $('network').hidden = !on || (s.networks?.length || 0) < 2
+  $('ip').disabled = !!active
+  $('refresh').hidden = !!active || !(s.offline || (!on && /局域网|网络/.test(text)))
+  $('hero').classList.toggle('compact', done || !on)
+  $('hero').classList.toggle('busy', !!active)
+  $('actions').hidden = !!active
+  $('qr').hidden = $('link-panel').hidden = done || !on || !!offline
+  $('empty').hidden = on && !done && !offline
+  $('success').hidden = !done
+  $('offline').hidden = on && !offline
+  $('locate').hidden =
+    !done || s.receivedFolder !== s.folder || !items.some((i) => i.name === s.done)
+  $('up').hidden = !on || active || (!done && !down)
+  $('up').textContent = down ? '切换至收件' : '更换收件码'
+  $('outbound').hidden = down
+  $('tag').textContent = down ? 'Mac → 手机' : '手机 → Mac'
+  $('title').textContent = !on
+    ? '服务已关闭'
+    : offline
+      ? '等待网络恢复'
+      : active
+        ? down
+          ? '正在发送'
+          : '正在接收'
+        : done
+          ? '收件完成'
+          : down
+            ? '扫码下载到手机'
+            : '扫码传到 Mac'
+  $('detail').textContent = !on
+    ? '开启服务后生成收件码'
+    : offline
+      ? '连接局域网后自动更新二维码'
+      : s.name
+        ? (s.done || s.name) + (active ? '' : ' · ' + size(s.size))
+        : '手机与 Mac 需连接同一局域网'
+  $('note').textContent = done
+    ? s.note || '分块校验通过 · 手机可继续发送'
+    : offline
+      ? active
+        ? '已确认进度保留'
+        : ''
+      : s.moved
+        ? active
+          ? '地址已更新 · 请重新扫码续传'
+          : '局域网地址已更新'
+        : down
+          ? '仅共享所选文件'
+          : active
+            ? '分块校验 · 断点续传'
+            : ''
+  $('note').classList.toggle('warning', !!s.note && s.note.includes('无法'))
+  const timing = (done && s.timing) || ''
+  if (!timing || $('times').textContent !== timing || s.url !== lastURL) $('timing').open = false
+  $('timing').hidden = !timing
+  $('times').textContent = timing
+  $('folder').title = $('folder').textContent = s.folder || '下载 / Kettu Drop'
+  $('ip').replaceChildren()
+  for (const ip of s.networks || []) $('ip').add(new Option(ip, ip))
+  if (on) $('ip').value = new URL(s.url).hostname
+  $('renew').disabled = !!active
+  if (s.url !== lastURL || done || renewing || !s.name) {
+    $('link').value = done || !on ? '' : s.url
+    $('link').setAttribute('aria-label', down ? '下载链接' : '上传链接')
+    linkLabels(null, renewing && on && lastURL !== s.url ? '已刷新' : null)
+    if (s.qr && !done) $('qr').src = 'data:image/png;base64,' + s.qr
+    else $('qr').removeAttribute('src')
   }
+  renewing = false
+  lastURL = s.url
+  $('folder-row').hidden = !s.folder
+  $('recent').hidden = !items.length
+  const key = JSON.stringify([s.folder, items])
+  if (lastHistory !== key) {
+    renderHistory(items, s.folder)
+    lastHistory = key
+  }
+  renderMeter(m, active)
+  $('rates').textContent =
+    s.speed && !active && !done
+      ? [
+          ['网络接收', s.speed.net],
+          ['手机校验', s.speed.phone],
+          ['Mac 校验', s.speed.mac],
+          ['磁盘写入', s.speed.disk],
+        ]
+          .filter(([, v]) => v > 0)
+          .map(([k, v]) => k + '　' + size(v) + '/s')
+          .join('\n')
+      : ''
+  $('app').hidden = false
+  loadVisible()
+}
+bridge.onMessage((/** @type {any} */ m) => {
+  if (m.thumbnail) return void receiveThumbnail(m)
+  if (m.copied !== undefined) {
+    if (current?.url !== m.url) return
+    if (!m.copied) $('link').select()
+    linkLabels(m.copied ? '已复制' : '按 ⌘C 复制', null)
+  } else if (m.progress) {
+    if (!current?.url || current.saved) return
+    if (!current.start) current.start = Date.now()
+    renderMeter({ ...current, offset: m.progress.sent }, true)
+  } else if (m.state) render(m)
 })
 send('open')

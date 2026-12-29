@@ -12,6 +12,7 @@ const net = {
 const create = (settings = { inbox: '/tmp/chosen' }, config = net) =>
   loadPlugin('.', {
     settings,
+    system: config.system,
     processRun: async ({ command, args }) => {
       if (command === '/sbin/route') {
         await config.beforeRoute?.()
@@ -586,6 +587,152 @@ test('directory chooser returns only direct folders to the requesting page', asy
 
 const desktop = (p, message, frame = 'mine') =>
   p.hook('ui.message', { view: 'lab', frame, message })
+test('copy only writes the displayed link, and renewing retires the old QR without reopening the port', async () => {
+  const p = create()
+  await click(p, 'open')
+  const { url, displayId } = view(p),
+    old = attach(p)
+  const listener = p.listening.get('Kettu Drop').handle
+  const copy = { action: 'copyLink', displayId, url: 'ignored' }
+  await desktop(p, copy)
+  assert.equal(p.clipboard(), url)
+  assert.deepEqual(view(p), { copied: true, displayId })
+  assert.equal(p.posted.at(-1).frame, 'mine')
+  await desktop(p, { action: 'renewCode', displayId })
+  const next = view(p),
+    c = attach(p)
+  assert.notEqual(next.url, url)
+  assert.equal(p.listening.get('Kettu Drop').handle, listener)
+  assert.equal((await old('')).status, 404)
+  assert.equal((await old('/status')).status, 404)
+  assert.equal((await c('/status')).status, 200)
+  await desktop(p, { action: 'renewCode', displayId })
+  assert.equal(view(p).url, next.url)
+  await desktop(p, copy)
+  assert.equal(p.clipboard(), url)
+  await desktop(p, { ...copy, displayId: next.displayId })
+  assert.equal(p.clipboard(), next.url)
+  await click(p, 'stop')
+  await desktop(p, { action: 'renewCode', displayId: next.displayId })
+  assert.equal(p.listening.size, 0)
+  assert.equal(p.pendingTimers(), 0)
+})
+test('a clipboard failure reports the fallback and renewal cannot interrupt an upload', async () => {
+  const p = create(undefined, { ...net, system: { clipboard: false } })
+  await click(p, 'open')
+  const c = attach(p),
+    { url, displayId } = view(p)
+  await desktop(p, { action: 'copyLink', displayId })
+  assert.deepEqual(view(p), { copied: false, displayId })
+  const a = 'a'.repeat(blockSize)
+  await packet(c, a, 0, blockSize + 1)
+  await desktop(p, { action: 'renewCode', displayId })
+  assert.equal(view(p).url, url)
+  assert.equal(view(p).offset, blockSize)
+  await packet(c, 'z', blockSize, blockSize + 1, sha(a))
+  assert.equal(view(p).saved, 'probe.bin')
+  await desktop(p, { action: 'renewCode', displayId })
+  assert.equal(view(p).url, url)
+  await click(p, 'stop')
+})
+test('renewing a download keeps the chosen file and rejects the old URL', async () => {
+  const p = create({ outgoing: '/tmp/selected' })
+  await p.files.change({ setting: 'outgoing' }, 'download')
+  await click(p, 'down')
+  const old = attach(p)
+  await desktop(p, { action: 'renewCode', displayId: view(p).displayId })
+  const { url, displayId } = view(p),
+    c = attach(p)
+  assert.equal(view(p).mode, 'down')
+  assert.equal((await old('/file')).status, 404)
+  await desktop(p, { action: 'copyLink', displayId })
+  assert.equal(p.clipboard(), url)
+  const request = c('/file')
+  await tick()
+  await desktop(p, { action: 'renewCode', displayId })
+  assert.equal(view(p).url, url)
+  await p.advance(5)
+  assert.equal((await request).body, 'download')
+  await click(p, 'stop')
+})
+test('thumbnails only reach the requesting view and match the received image across chunks', async () => {
+  const p = create()
+  await click(p, 'open')
+  const c = attach(p),
+    data = 'y'.repeat(blockSize)
+  await packet(c, data, 0, data.length, undefined, undefined, 'photo.JPG')
+  const { name, time } = view(p).history[0]
+  const request = { action: 'thumbnail', id: 1, name, time, folder: view(p).folder }
+  const count = p.posted.length
+  await desktop(p, request)
+  const parts = p.posted.slice(count)
+  assert.equal(parts.length, 2)
+  assert.ok(
+    parts.every(
+      (x) => x.frame === 'mine' && x.message.thumbnail === 1 && x.message.data.length < 900000,
+    ),
+  )
+  assert.equal(parts.at(-1).message.last, true)
+  assert.equal(Buffer.from(parts.map((x) => x.message.data).join(''), 'base64').toString(), data)
+  assert.equal((await c('/thumbnail')).status, 404)
+  assert.ok(!(await c('/status')).body.includes('thumbnail'))
+  for (const extra of [{ time: time + 1 }, { folder: '/tmp/else' }, { name: '../photo.JPG' }]) {
+    await desktop(p, { ...request, ...extra })
+    assert.deepEqual(view(p), { thumbnail: 1 })
+  }
+  await p.files.change({ setting: 'inbox', path: name }, 'z'.repeat(data.length))
+  await desktop(p, request)
+  assert.deepEqual(view(p), { thumbnail: 1 })
+  await p.files.change({ setting: 'inbox', path: name }, data)
+  await click(p, 'clear')
+  await desktop(p, request)
+  assert.deepEqual(view(p), { thumbnail: 1 })
+  await click(p, 'stop')
+})
+test('clearing receipts stops an in-flight thumbnail before the next chunk', async () => {
+  const p = create(),
+    folder = '/tmp/chosen',
+    name = 'large.jpg',
+    size = 4 * 1024 ** 2,
+    time = Date.now() + 10000
+  await click(p, 'open')
+  await p.files.change({ setting: 'inbox', path: name }, 'x'.repeat(size))
+  p.storage.set('history', [{ root: folder, name, size, time }])
+  const chunks = () => p.posted.filter(({ message }) => message.thumbnail === 3 && message.data)
+  const loading = desktop(p, { action: 'thumbnail', id: 3, name, time, folder })
+  await tick()
+  const sent = chunks()
+  assert.ok(sent.length && !sent.at(-1).message.last)
+  await click(p, 'clear')
+  await p.advance(2000)
+  await loading
+  assert.equal(chunks().length, sent.length)
+  assert.deepEqual(view(p), { thumbnail: 3 })
+  await click(p, 'stop')
+})
+test('thumbnail reads defer to a transfer and reject missing, oversized and non-image receipts', async () => {
+  const p = create(),
+    folder = '/tmp/chosen'
+  await click(p, 'open')
+  const c = attach(p)
+  const rows = ['a.zip', 'a.svg', 'missing.png', 'empty.png', 'big.jpg', 'ok.webp'].map((name) => ({
+    name,
+    time: Date.now() + 10000,
+    root: folder,
+    size: name === 'big.jpg' ? 13 * 1024 * 1024 : name === 'empty.png' ? 0 : 3,
+  }))
+  p.storage.set('history', rows)
+  for (const { name, time } of rows.slice(0, -1)) {
+    if (name !== 'missing.png')
+      await p.files.change({ setting: 'inbox', path: name }, name === 'empty.png' ? '' : 'abc')
+    await desktop(p, { action: 'thumbnail', id: 1, name, time, folder })
+    assert.deepEqual(view(p), { thumbnail: 1 })
+  }
+  await packet(c, 'a'.repeat(blockSize), 0, blockSize + 1)
+  await desktop(p, { action: 'thumbnail', id: 2, name: 'ok.webp', time: rows.at(-1).time, folder })
+  assert.deepEqual(view(p), { thumbnail: 2, wait: true })
+  await click(p, 'stop')
+})
 test('directory send pins a file, streams range bytes, never exposes its siblings', async () => {
   const p = create(),
     original = 'z'.repeat(1048576) + 'fin'

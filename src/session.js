@@ -142,6 +142,51 @@ function expire(s, ms) {
   }, ms)
 }
 
+function makeSession(listener, id, where, source, owner, sendId) {
+  return {
+    listener,
+    owner,
+    sendId,
+    path: '/' + id,
+    url: listener.url + '/' + id,
+    mode: source ? 'down' : 'up',
+    ...where,
+    port: listener.port,
+    source,
+    name: source?.name || '',
+    size: source?.size || 0,
+    offset: 0,
+    revision: 0,
+    pending: new Map(),
+    checks: [],
+    tmp: '.drop-' + id + '.part',
+  }
+}
+
+async function renewCode(displayId) {
+  const s = live
+  const idle = () =>
+    s &&
+    live === s &&
+    s.displayId === displayId &&
+    link() &&
+    !transition &&
+    !occupied() &&
+    !s.saved &&
+    !s.followup &&
+    !s.draining &&
+    !s.pending.size
+  if (idle()) {
+    const id = await kettu.call('random.bytes', 16).catch(() => null)
+    if (!id && idle()) note = '刷新失败，请重试'
+    if (id && idle()) {
+      const { listener, grant, subdir, root, reach, source, owner, sendId } = s
+      activate(makeSession(listener, id, { grant, subdir, root, reach }, source, owner, sendId))
+    }
+  }
+  await refresh()
+}
+
 async function begin(mode, pick, ticket = generation, task) {
   if (occupied()) throw Error('传输尚未完成，请先关闭当前服务')
   const received = live?.saved
@@ -172,36 +217,23 @@ async function begin(mode, pick, ticket = generation, task) {
     }
     if (ticket !== generation) return
   }
-  const s = {
-    listener,
-    owner: task?.frame,
-    sendId: task?.id,
-    path: '/' + id,
-    url: listener.url + '/' + id,
-    mode,
-    ...where,
-    port: listener.port,
-    source,
-    name: source?.name || '',
-    size: source?.size || 0,
-    offset: 0,
-    revision: 0,
-    pending: new Map(),
-    checks: [],
-    tmp: '.drop-' + id + '.part',
-  }
+  const s = makeSession(listener, id, where, source, task?.frame, task?.id)
   await checkLocalAddress(s)
   if (ticket !== generation) return
   // A small upload can finish during discovery. Keep its receipt and acknowledgement link.
   if (live?.saved !== received) return
   if (occupied()) throw Error('正在传输，请稍后再试')
   opening = null
+  activate(s)
+}
+
+function activate(s) {
   if (polling) clearTimeout(polling)
   listing = null
   s.displayId = ++displaySerial
   live = s
   setupIssue = ''
-  note = source ? '等待手机下载' : '等待扫码'
+  note = s.source ? '等待手机下载' : '等待扫码'
   expire(s, 3600000)
   async function updateNetwork() {
     if (live !== s) return

@@ -18,7 +18,7 @@ base = Path("dist")
 listing = json.loads(Path(".kettu/listing.json").read_text())
 paths = ["plugin.json", "README.md", "README.zh-CN.md", "THIRD_PARTY_NOTICES.txt",
          "assets/icon.png", ".kettu/listing.json", "sh.kettu/main.js",
-         "sh.kettu/ui/index.html", "sh.kettu/ui/qr.js", "sh.kettu/ui/view.js",
+         "sh.kettu/ui/index.html", "sh.kettu/ui/qr.js", "sh.kettu/ui/history.js", "sh.kettu/ui/view.js",
          "sh.kettu/ui/style.css", *listing.get("screenshots", [])]
 archive = base / f"Kettu-Drop-{version}-macOS-plugin.zip"
 with tempfile.TemporaryDirectory(dir=base) as work:

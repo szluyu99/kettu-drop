@@ -25,6 +25,7 @@ const ctx = vm.createContext({
   crypto: require('node:crypto').webcrypto,
   document: {
     createElement: () => $(Symbol()),
+    createElementNS: () => $(Symbol()),
     documentElement: $('root'),
     getElementById: $,
     querySelector: $,
@@ -44,7 +45,7 @@ const ctx = vm.createContext({
     },
   },
 })
-for (const file of ['qr.js', 'view.js'])
+for (const file of ['qr.js', 'history.js', 'view.js'])
   vm.runInContext(fs.readFileSync('sh.kettu/ui/' + file, 'utf8'), ctx)
 const url = 'http://192.168.8.123:51826/' + 'a'.repeat(32) + '/' + 'b'.repeat(32)
 const session = {
@@ -59,9 +60,55 @@ const session = {
   ip: '192.168.8.123',
   url,
 }
+assert.ok(fs.readFileSync('sh.kettu/ui/index.html', 'utf8').includes('id="link-panel"'))
 assert.equal($('app').hidden, true)
 listener({ ...session })
 assert.equal($('app').hidden, false)
+assert.equal($('link-panel').hidden, false)
+assert.equal($('link').value, url)
+assert.equal($('link-title').textContent, '复制上传链接')
+$('copy-link').onclick()
+assert.equal(posts.at(-1).action, 'copyLink')
+assert.equal(posts.at(-1).displayId, 1)
+listener({ copied: true, displayId: 1 })
+assert.equal($('link-title').textContent, '已复制')
+let selected = false
+$('link').select = () => (selected = true)
+listener({ copied: false, displayId: 1 })
+assert.equal(selected, true)
+assert.equal($('link-title').textContent, '按 ⌘C 复制')
+$('renew').onclick()
+assert.equal(posts.at(-1).action, 'renewCode')
+assert.equal($('renew').disabled, true)
+const oldQR = $('qr').src
+listener({ ...session, displayId: 2, url: url + 'c' })
+assert.notEqual($('qr').src, oldQR)
+assert.equal($('renew-title').textContent, '已刷新')
+assert.equal($('link').value, url + 'c')
+listener({ copied: true, displayId: 1 })
+assert.equal($('link-title').textContent, '复制上传链接')
+const exampleRows = [
+  'image.jpg',
+  'photos.zip',
+  'file.pdf',
+  'clip.mov',
+  'sound.mp3',
+  'list.csv',
+  'draft.docx',
+  'other.bin',
+].map((name) => ({ name, size: 120, time: 1000 }))
+listener({ ...session, history: exampleRows })
+const tiles = $('history').children.map((row) => row.children[0])
+assert.deepEqual(
+  tiles.map((x) => x.className.split(' ')[1]),
+  ['photo', 'archive', 'pdf', 'video', 'audio', 'sheet', 'doc', 'file'],
+)
+listener({ ...session, history: [...exampleRows, { name: 'extra.txt', size: 1, time: 2000 }] })
+assert.equal($('history').children[0].children[0], tiles[0])
+listener({ ...session, history: exampleRows, folder: '/other' })
+assert.notEqual($('history').children[0].children[0], tiles[0])
+listener({ ...session })
+assert.equal($('history').children.length, 0)
 assert.ok($('qr').src.startsWith('data:image/gif;base64,'))
 if (process.argv[2])
   fs.writeFileSync(process.argv[2], Buffer.from($('qr').src.split(',')[1], 'base64'))
@@ -69,6 +116,7 @@ if (process.argv[2])
 const update = (displayId, offset) =>
   listener({ progress: { displayId, offset, size: 100, note: '正在接收', name: 'test.bin' } })
 update(1, 10)
+assert.equal($('renew').disabled, true)
 assert.equal($('progress').value, 10)
 assert.equal($('title').textContent, '正在接收')
 update(1, 65)
@@ -90,7 +138,7 @@ assert.equal($('meter').hidden, true)
 assert.equal($('link').value, '')
 listener({ ...session, displayId: 2, mode: 'down', name: 'archive.zip', size: 1610612736 })
 assert.equal($('detail').textContent, 'archive.zip · 1.50 GiB')
-assert.equal($('link-title').textContent, '查看下载链接')
+assert.equal($('link-title').textContent, '复制下载链接')
 listener({ ...session, displayId: 3, name: 'test.bin', size: 100, saved: 'test.bin' })
 assert.equal($('qr').hidden, true)
 assert.equal($('success').hidden, false)

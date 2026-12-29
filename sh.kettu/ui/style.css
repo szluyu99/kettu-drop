@@ -70,7 +70,6 @@ header,
 .destination-label,
 #outbound,
 button,
-summary,
 footer {
   display: flex;
   align-items: center;
@@ -122,8 +121,7 @@ button {
   padding: 7px 13px;
   line-height: 1.4;
 }
-button:hover,
-summary:hover {
+button:hover {
   color: var(--a);
   background: var(--card);
 }
@@ -311,7 +309,7 @@ small,
   margin-top: 8px;
 }
 #next,
-details,
+#link-panel,
 #meter {
   margin-top: 18px;
 }
@@ -342,43 +340,51 @@ progress::-webkit-progress-value {
   background: var(--a);
   border-radius: 8px;
 }
-details {
-  max-width: 100%;
-}
-summary {
-  cursor: pointer;
-  list-style: none;
-  width: fit-content;
-  font-size: 12px;
-  color: var(--a);
-  padding: 3px 0;
-  gap: 6px;
-}
-summary::-webkit-details-marker {
-  display: none;
-}
-summary::after {
-  content: '';
-  border-right: 1.5px solid;
-  border-bottom: 1.5px solid;
-  width: 5px;
-  height: 5px;
-  margin: -3px 3px 0;
-  transform: rotate(45deg);
-}
-details[open] summary::after {
-  transform: rotate(225deg);
-  margin-top: 3px;
-}
 #link {
   width: 100%;
-  font: 12px monospace;
-  padding: 9px;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+  padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--line);
-  margin-top: 8px;
   background: var(--bg);
   color: var(--ink);
+  text-overflow: ellipsis;
+  cursor: text;
+}
+.link-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: clamp(8px, 2vw, 18px);
+  margin: 4px -5px -6px;
+}
+#link-title {
+  min-width: 6em;
+  text-align: left;
+}
+#renew-title {
+  min-width: 5em;
+  text-align: left;
+}
+.link-actions button {
+  font-size: 12px;
+  min-height: 32px;
+  gap: 5px;
+  padding: 4px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--a);
+  white-space: nowrap;
+}
+.link-actions button:hover:enabled {
+  background: var(--soft);
+}
+.link-actions .icon {
+  width: 15px;
+  height: 15px;
 }
 #actions {
   padding: 16px clamp(16px, 3.2vw, 30px);
@@ -456,14 +462,105 @@ main:has(#files-panel:not([hidden])) #setup {
   font-size: 13px;
 }
 .row > div {
+  flex: 1;
   min-width: 0;
 }
 .row b {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   font-weight: 550;
   overflow-wrap: anywhere;
 }
-.row button {
+.row .reveal {
   flex: none;
+}
+.reveal .icon {
+  display: none;
+}
+.file-tile {
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  height: 38px;
+  border-radius: 9px;
+  color: var(--sub);
+  background: color-mix(in srgb, currentColor 10%, var(--bg));
+}
+.file-tile .icon {
+  width: 22px;
+  height: 22px;
+}
+.file-tile.archive {
+  color: light-dark(#ac690f, #ffc16a);
+}
+.file-tile.video {
+  color: light-dark(#7652b6, #c7a9ff);
+}
+.file-tile.audio {
+  color: light-dark(#b94176, #ff98c4);
+}
+.file-tile.pdf {
+  color: light-dark(#c4443c, #ff9890);
+}
+.file-tile.doc {
+  color: light-dark(#3568b3, #94bcff);
+}
+.file-tile.photo,
+.file-tile.sheet {
+  color: var(--a);
+}
+.row .file-tile button,
+.file-tile canvas {
+  display: block;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  padding: 0;
+  border-radius: inherit;
+  cursor: zoom-in;
+}
+.file-tile canvas {
+  outline: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  outline-offset: -1px;
+}
+.file-tile button:hover {
+  outline: 2px solid var(--a);
+}
+#preview {
+  max-width: 92vw;
+  max-height: 92vh;
+  border: 0;
+  border-radius: 15px;
+  padding: 12px;
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 16px 64px #0003;
+}
+#preview::backdrop {
+  background: #07191299;
+}
+#preview .heading {
+  margin: 0 0 10px 4px;
+}
+#preview-name {
+  width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#close-preview {
+  padding: 8px;
+  min-height: 34px;
+}
+#preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: calc(92vh - 68px);
+  margin: auto;
+  border-radius: 6px;
 }
 footer {
   justify-content: center;
@@ -472,6 +569,19 @@ footer {
   text-align: center;
 }
 @media (max-width: 535px) {
+  .row {
+    gap: 9px;
+  }
+  .row .reveal {
+    font-size: 0;
+    gap: 0;
+    padding: 8px;
+  }
+  .reveal .icon {
+    display: block;
+    width: 19px;
+    height: 19px;
+  }
   .transfer,
   .compact .transfer {
     grid-template-columns: minmax(0, 1fr);
@@ -488,13 +598,13 @@ footer {
   .busy .qr {
     max-width: 175px;
   }
-  details,
+  #link-panel,
   #next,
   #meter {
     margin-top: 12px;
   }
-  summary {
-    margin: auto;
+  .link-actions {
+    justify-content: center;
   }
   #next,
   #actions {

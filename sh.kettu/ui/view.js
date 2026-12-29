@@ -64,6 +64,22 @@ async function supply(request) {
 }
 $('ip').onchange = () => send('select', $('ip').value)
 $('link').onclick = (e) => e.target.select()
+let linkTimer,
+  renewing = false
+function linkLabels(copy, renew) {
+  clearTimeout(linkTimer)
+  $('link-title').textContent = copy || (current.mode === 'down' ? '复制下载链接' : '复制上传链接')
+  $('renew-title').textContent = renew || '刷新二维码'
+  if (copy || renew) linkTimer = setTimeout(() => linkLabels(), 1800)
+}
+$('copy-link').onclick = () => {
+  kettu.postMessage({ action: 'copyLink', displayId: current.displayId })
+}
+$('renew').onclick = () => {
+  if ($('renew').disabled) return
+  renewing = $('renew').disabled = true
+  kettu.postMessage({ action: 'renewCode', displayId: current.displayId })
+}
 function resetStop() {
   clearTimeout(reset)
   confirming = false
@@ -293,6 +309,14 @@ function renderMeter(m, active) {
 }
 
 function display(m) {
+  if (typeof m.copied === 'boolean') {
+    if (current?.displayId === m.displayId && lastURL) {
+      if (!m.copied) $('link').select()
+      linkLabels(m.copied ? '已复制' : '按 ⌘C 复制')
+    }
+    return
+  }
+  if (m.thumbnail) return receiveThumbnail(m)
   if (m.progress) {
     const update = m.progress
     if (!current?.on || current.saved || current.displayId !== update.displayId) return
@@ -420,21 +444,25 @@ function display(m) {
   $('folder').title = m.folder || ''
   $('folder').textContent = m.folder || '请在插件详情中选择'
 
-  $('link-title').textContent = share ? '查看下载链接' : '查看上传链接'
   const items = m.history || []
-  const key = JSON.stringify(items)
+  const key = JSON.stringify([m.folder, items])
   if (key !== lastHistory) {
     lastHistory = key
-    renderHistory(items)
+    renderHistory(items, m.folder)
   }
   const show = !!m.url && !done && !m.followup
   $('qr').hidden = !show
   $('empty').hidden = show
   $('success').hidden = !done && !m.followup
   $('offline').hidden = done || m.followup
-  if (!show || m.url !== lastURL) document.querySelector('details').open = false
-  document.querySelector('details').hidden = !show
-  $('link').value = show ? m.url : ''
+  $('link-panel').hidden = !show
+  $('renew').disabled = !!active
+  if (!show || m.url !== lastURL || renewing) {
+    $('link').value = show ? m.url : ''
+    $('link').setAttribute('aria-label', share ? '下载链接' : '上传链接')
+    linkLabels(null, renewing && show && m.url !== lastURL ? '已刷新' : null)
+  }
+  renewing = false
   if (show && lastURL !== m.url) {
     const q = qrcode(0, 'M')
     q.addData(m.url)
@@ -444,30 +472,7 @@ function display(m) {
   if (!show) $('qr').removeAttribute('src')
   lastURL = show ? m.url : ''
   $('app').hidden = false
-}
-function renderHistory(items) {
-  const history = $('history')
-  history.replaceChildren()
-  $('clear').hidden = items.length === 0
-  if (!items.length) history.textContent = '暂无收件'
-  for (const item of items) {
-    const row = document.createElement('div'),
-      info = document.createElement('div'),
-      name = document.createElement('b'),
-      meta = document.createElement('div'),
-      button = document.createElement('button')
-    row.className = 'row'
-    meta.className = 'meta'
-    name.textContent = item.name
-    meta.textContent = [size(item.size), new Date(item.time).toLocaleString('zh-CN'), item.note]
-      .filter(Boolean)
-      .join(' · ')
-    button.textContent = '在 Finder 显示'
-    button.onclick = () => send('reveal', item.name)
-    info.append(name, meta)
-    row.append(info, button)
-    history.append(row)
-  }
+  loadVisible()
 }
 window.addEventListener('pagehide', () => {
   closeFiles()

@@ -53,6 +53,7 @@ async function command(action, ip, pick) {
         'history',
         (await history()).filter((item) => item.root !== root),
       )
+      previewEpoch++
     } else if (sharing) await begin('down', action === 'down' ? undefined : pick, ticket, task)
     else if ((action === 'open' && !live) || action === 'up') await begin('up')
     else if (action === 'refresh' || action === 'open') {
@@ -103,6 +104,21 @@ kettu.on('settings.changed', async ({ key } = {}) => {
 })
 kettu.on('ui.message', async ({ view, message, frame }) => {
   if (view !== 'lab' || !message) return
+  if (frame && message.action === 'renewCode') return renewCode(message.displayId)
+  if (frame && message.action === 'copyLink') {
+    const url = link()
+    // Only write the current link, never text supplied by a page.
+    if (!url || live.saved || live.followup || message.displayId !== live.displayId)
+      return refresh()
+    const copied = await kettu.call('system.clipboard.write', url).then(
+      () => true,
+      () => false,
+    )
+    if (url === link())
+      await kettu.call('ui.postMessage', { copied, displayId: message.displayId }, { frame })
+    return
+  }
+  if (frame && message.action === 'thumbnail') return thumbnail(frame, message)
   if (
     frame &&
     ['listFiles', 'chooseFile', 'parent', 'moreFiles', 'closeFiles'].includes(message.action)

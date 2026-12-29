@@ -114,6 +114,55 @@ async function duplicate(s, headers, confirm = false) {
   } catch {} // Cache, storage or grant failures must never prevent a normal upload.
   return null
 }
+// Only a receipt in the current folder can supply an image to the requesting view.
+// Keep Base64 chunks aligned and reserve UI bandwidth for transfer progress.
+let previewBusy = false,
+  previewEpoch = 0,
+  previewAt = 0
+async function thumbnail(frame, { id, folder, name, time }) {
+  if (!Number.isSafeInteger(id)) return
+  const post = (data) => kettu.call('ui.postMessage', { thumbnail: id, ...data }, { frame })
+  if (previewBusy || occupied()) return post({ wait: true })
+  const epoch = previewEpoch
+  previewBusy = true
+  try {
+    const where = await locationSettings()
+    if (
+      !where.grant ||
+      where.root !== folder ||
+      !component(name) ||
+      !/\.(jpe?g|png|webp|gif|avif)$/i.test(name)
+    )
+      return post({})
+    const item = (await history()).find(
+      (x) => x.root === folder && x.name === name && x.time === time,
+    )
+    if (!item?.size || item.size > 12 * 1024 ** 2) return post({})
+    const source = await diskSource(target(name, where), where.grant, where.subdir)
+    if (
+      source.size !== item.size ||
+      (item.match?.version ? source.version !== item.match.version : source.modifiedAt > item.time)
+    )
+      return post({})
+    const step = 510 * 1024
+    for (let offset = 0; offset < item.size; offset += step) {
+      const delay = previewAt - Date.now() - 900
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
+      if (epoch !== previewEpoch) return post({})
+      if (occupied()) return post({ wait: true })
+      const length = Math.min(step, item.size - offset)
+      const data = await fileBlock({ source, size: item.size }, offset, length)
+      if ((await locationSettings()).root !== folder || epoch !== previewEpoch) return post({})
+      previewAt = Math.max(previewAt, Date.now()) + Math.ceil(length / 2800)
+      if (!(await post({ data, last: offset + length === item.size }))) return
+    }
+  } catch {
+    await post({}).catch(() => {})
+  } finally {
+    previewBusy = false
+  }
+}
+
 async function finder(name) {
   const where = await locationSettings(),
     { root } = where

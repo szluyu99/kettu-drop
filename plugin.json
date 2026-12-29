@@ -1,7 +1,7 @@
 {
   "name": "kettu-drop",
   "displayName": "Kettu Drop",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Scan to share files between your phone and Mac over a LAN.",
   "extensions": {
     "sh.kettu": {
@@ -14,7 +14,8 @@
         "files.read",
         "files.write",
         "process.run",
-        "system.notify"
+        "system.notify",
+        "system.clipboard"
       ],
       "settings": [
         {

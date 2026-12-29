@@ -10,6 +10,10 @@ Scan a QR code to share files between your phone and Mac on the same local netwo
 2. Choose a receiving folder and enable **Allow from your local network** on the plugin page.
 3. Open **Kettu Drop** in the sidebar and scan the code with your phone.
 
+You can also copy the upload or download link next to the QR code. Refreshing the code invalidates the old link immediately. Refresh is disabled during transfers.
+
+Kettu groups clipboard access into one permission. Drop only writes the link when you click Copy and never reads the clipboard.
+
 For a manual install, extract the plugin ZIP into a permanent location and add the extracted folder in Marketplace.
 
 ## Share files
@@ -21,6 +25,8 @@ For a manual install, extract the plugin ZIP into a permanent location and add t
 **Interrupted transfers** — Retry the current file to continue a batch. Cancelling leaves delivered files intact. Reloading the page discards the queue.
 
 **Duplicates** — Drop checks the last 15 receipts for matches in the current folder. It skips verified duplicates. For a single file, tap **仍然发送** to save another copy. Name collisions get a numbered suffix.
+
+**Recent files** — Click a thumbnail to preview the image. Press Esc to close it. Drop generates still previews locally on demand for JPEG, PNG, WebP, GIF and AVIF files up to 12 MiB and 50 megapixels. Other files show type icons.
 
 ## Privacy
 

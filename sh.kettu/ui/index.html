@@ -146,16 +146,24 @@
               <button id="locate" class="primary" hidden>在 Finder 中显示</button>
               <button id="up" hidden>更换收件码</button>
             </div>
-            <details hidden>
-              <summary>
-                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-                  <path
-                    d="M9 15l6-6M8 10l-3 3a4.25 4.25 0 0 0 6 6l3-3M10 8l3-3a4.25 4.25 0 0 1 6 6l-3 3"
-                  /></svg
-                ><span id="link-title">查看上传链接</span>
-              </summary>
-              <input id="link" readonly aria-label="临时链接" />
-            </details>
+            <div id="link-panel" hidden>
+              <input id="link" readonly spellcheck="false" aria-label="临时链接" />
+              <div class="link-actions">
+                <button id="copy-link">
+                  <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                    <rect x="8" y="8" width="13" height="13" rx="3" />
+                    <path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2" />
+                  </svg>
+                  <span id="link-title" aria-live="polite">复制上传链接</span>
+                </button>
+                <button id="renew" title="刷新后旧二维码和链接立即失效">
+                  <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                    <path d="M20 10a8 8 0 0 0-14-3L4 9m0-5v5h5M4 14a8 8 0 0 0 14 3l2-2m0 5v-5h-5" />
+                  </svg>
+                  <span id="renew-title" aria-live="polite">刷新二维码</span>
+                </button>
+              </div>
+            </div>
             <div id="rates" hidden></div>
           </article>
         </div>
@@ -207,6 +215,18 @@
       </footer>
     </main>
     <script src="./qr.js"></script>
+    <dialog id="preview" aria-labelledby="preview-name">
+      <div class="heading">
+        <b id="preview-name"></b>
+        <button id="close-preview" aria-label="关闭预览" autofocus>
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M6 6l12 12M6 18L18 6" />
+          </svg>
+        </button>
+      </div>
+      <img id="preview-image" alt="" />
+    </dialog>
+    <script src="./history.js"></script>
     <script src="./view.js"></script>
   </body>
 </html>

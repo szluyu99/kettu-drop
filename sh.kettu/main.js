@@ -185,6 +185,55 @@ async function duplicate(s, headers, confirm = false) {
   } catch {} // Cache, storage or grant failures must never prevent a normal upload.
   return null
 }
+// Only a receipt in the current folder can supply an image to the requesting view.
+// Keep Base64 chunks aligned and reserve UI bandwidth for transfer progress.
+let previewBusy = false,
+  previewEpoch = 0,
+  previewAt = 0
+async function thumbnail(frame, { id, folder, name, time }) {
+  if (!Number.isSafeInteger(id)) return
+  const post = (data) => kettu.call('ui.postMessage', { thumbnail: id, ...data }, { frame })
+  if (previewBusy || occupied()) return post({ wait: true })
+  const epoch = previewEpoch
+  previewBusy = true
+  try {
+    const where = await locationSettings()
+    if (
+      !where.grant ||
+      where.root !== folder ||
+      !component(name) ||
+      !/\.(jpe?g|png|webp|gif|avif)$/i.test(name)
+    )
+      return post({})
+    const item = (await history()).find(
+      (x) => x.root === folder && x.name === name && x.time === time,
+    )
+    if (!item?.size || item.size > 12 * 1024 ** 2) return post({})
+    const source = await diskSource(target(name, where), where.grant, where.subdir)
+    if (
+      source.size !== item.size ||
+      (item.match?.version ? source.version !== item.match.version : source.modifiedAt > item.time)
+    )
+      return post({})
+    const step = 510 * 1024
+    for (let offset = 0; offset < item.size; offset += step) {
+      const delay = previewAt - Date.now() - 900
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
+      if (epoch !== previewEpoch) return post({})
+      if (occupied()) return post({ wait: true })
+      const length = Math.min(step, item.size - offset)
+      const data = await fileBlock({ source, size: item.size }, offset, length)
+      if ((await locationSettings()).root !== folder || epoch !== previewEpoch) return post({})
+      previewAt = Math.max(previewAt, Date.now()) + Math.ceil(length / 2800)
+      if (!(await post({ data, last: offset + length === item.size }))) return
+    }
+  } catch {
+    await post({}).catch(() => {})
+  } finally {
+    previewBusy = false
+  }
+}
+
 async function finder(name) {
   const where = await locationSettings(),
     { root } = where
@@ -1102,6 +1151,51 @@ function expire(s, ms) {
   }, ms)
 }
 
+function makeSession(listener, id, where, source, owner, sendId) {
+  return {
+    listener,
+    owner,
+    sendId,
+    path: '/' + id,
+    url: listener.url + '/' + id,
+    mode: source ? 'down' : 'up',
+    ...where,
+    port: listener.port,
+    source,
+    name: source?.name || '',
+    size: source?.size || 0,
+    offset: 0,
+    revision: 0,
+    pending: new Map(),
+    checks: [],
+    tmp: '.drop-' + id + '.part',
+  }
+}
+
+async function renewCode(displayId) {
+  const s = live
+  const idle = () =>
+    s &&
+    live === s &&
+    s.displayId === displayId &&
+    link() &&
+    !transition &&
+    !occupied() &&
+    !s.saved &&
+    !s.followup &&
+    !s.draining &&
+    !s.pending.size
+  if (idle()) {
+    const id = await kettu.call('random.bytes', 16).catch(() => null)
+    if (!id && idle()) note = '刷新失败，请重试'
+    if (id && idle()) {
+      const { listener, grant, subdir, root, reach, source, owner, sendId } = s
+      activate(makeSession(listener, id, { grant, subdir, root, reach }, source, owner, sendId))
+    }
+  }
+  await refresh()
+}
+
 async function begin(mode, pick, ticket = generation, task) {
   if (occupied()) throw Error('传输尚未完成，请先关闭当前服务')
   const received = live?.saved
@@ -1132,36 +1226,23 @@ async function begin(mode, pick, ticket = generation, task) {
     }
     if (ticket !== generation) return
   }
-  const s = {
-    listener,
-    owner: task?.frame,
-    sendId: task?.id,
-    path: '/' + id,
-    url: listener.url + '/' + id,
-    mode,
-    ...where,
-    port: listener.port,
-    source,
-    name: source?.name || '',
-    size: source?.size || 0,
-    offset: 0,
-    revision: 0,
-    pending: new Map(),
-    checks: [],
-    tmp: '.drop-' + id + '.part',
-  }
+  const s = makeSession(listener, id, where, source, task?.frame, task?.id)
   await checkLocalAddress(s)
   if (ticket !== generation) return
   // A small upload can finish during discovery. Keep its receipt and acknowledgement link.
   if (live?.saved !== received) return
   if (occupied()) throw Error('正在传输，请稍后再试')
   opening = null
+  activate(s)
+}
+
+function activate(s) {
   if (polling) clearTimeout(polling)
   listing = null
   s.displayId = ++displaySerial
   live = s
   setupIssue = ''
-  note = source ? '等待手机下载' : '等待扫码'
+  note = s.source ? '等待手机下载' : '等待扫码'
   expire(s, 3600000)
   async function updateNetwork() {
     if (live !== s) return
@@ -1235,6 +1316,7 @@ async function command(action, ip, pick) {
         'history',
         (await history()).filter((item) => item.root !== root),
       )
+      previewEpoch++
     } else if (sharing) await begin('down', action === 'down' ? undefined : pick, ticket, task)
     else if ((action === 'open' && !live) || action === 'up') await begin('up')
     else if (action === 'refresh' || action === 'open') {
@@ -1285,6 +1367,21 @@ kettu.on('settings.changed', async ({ key } = {}) => {
 })
 kettu.on('ui.message', async ({ view, message, frame }) => {
   if (view !== 'lab' || !message) return
+  if (frame && message.action === 'renewCode') return renewCode(message.displayId)
+  if (frame && message.action === 'copyLink') {
+    const url = link()
+    // Only write the current link, never text supplied by a page.
+    if (!url || live.saved || live.followup || message.displayId !== live.displayId)
+      return refresh()
+    const copied = await kettu.call('system.clipboard.write', url).then(
+      () => true,
+      () => false,
+    )
+    if (url === link())
+      await kettu.call('ui.postMessage', { copied, displayId: message.displayId }, { frame })
+    return
+  }
+  if (frame && message.action === 'thumbnail') return thumbnail(frame, message)
   if (
     frame &&
     ['listFiles', 'chooseFile', 'parent', 'moreFiles', 'closeFiles'].includes(message.action)
